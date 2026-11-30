@@ -5,6 +5,9 @@
 package org.blender.blender;
 
 import android.app.NativeActivity;
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -47,12 +50,8 @@ import java.util.zip.ZipInputStream;
  */
 public class BlenderActivity extends NativeActivity {
 
-  /* NativeActivity dlopen()s the library from native code, which never registers
-   * it with the class loader, so the JNI lookup for the native methods below
-   * fails with UnsatisfiedLinkError. Load it here as well to register it. */
-  static {
-    System.loadLibrary("blender");
-  }
+  /* Register libblender with the Java class loader in onCreate, only after
+   * opening a diagnostic file. Static initialization would hide dlopen errors. */
 
   /* Must match GHOST_SystemPathsAndroid: <filesDir>/blender/<version>. */
   private static final String VERSION = "5.3";
@@ -70,19 +69,119 @@ public class BlenderActivity extends NativeActivity {
   private native void nativeOpenMainFile(String path);
 
   private String logPath = null;
+  private ParcelFileDescriptor diagnosticFd;
+
+  /* The MediaStore Downloads collection allows apps to create their own files
+   * without broad storage permission. Keep the descriptor alive for native
+   * logging and use a new file each launch to preserve crash evidence. */
+  private void openStartupDiagnostic() {
+    Uri uri = null;
+    String name = "blender-s10-startup-" + System.currentTimeMillis() + ".txt";
+    try {
+      ContentValues values = new ContentValues();
+      values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+      values.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+      values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/");
+      uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+      if (uri == null) throw new java.io.IOException("MediaStore insert returned null");
+      diagnosticFd = getContentResolver().openFileDescriptor(uri, "rw");
+      if (diagnosticFd == null) throw new java.io.IOException("MediaStore open returned null");
+      Os.setenv("BLENDER_ANDROID_DIAGNOSTIC_FD", Integer.toString(diagnosticFd.getFd()), true);
+      logPath = "Download/" + name;
+      return;
+    }
+    catch (Exception ex) {
+      Log.w(TAG, "Public diagnostic unavailable", ex);
+      closeDiagnostic();
+      if (uri != null) {
+        try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
+      }
+    }
+    try {
+      File parent = getExternalFilesDir(null);
+      if (parent == null) parent = getFilesDir();
+      File file = new File(parent, name);
+      diagnosticFd = ParcelFileDescriptor.open(file,
+          ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_READ_WRITE);
+      Os.setenv("BLENDER_ANDROID_DIAGNOSTIC_FD", Integer.toString(diagnosticFd.getFd()), true);
+      logPath = file.getAbsolutePath();
+    }
+    catch (Exception ex) {
+      Log.w(TAG, "Fallback diagnostic unavailable", ex);
+      closeDiagnostic();
+    }
+  }
+
+  private void closeDiagnostic() {
+    if (diagnosticFd != null) {
+      try { diagnosticFd.close(); } catch (Exception ignored) {}
+      diagnosticFd = null;
+    }
+  }
+
+  private void startupDiagnostic(String message) {
+    Log.i(TAG, message);
+    if (diagnosticFd == null) return;
+    byte[] bytes = ("[java] " + message + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(
+             ParcelFileDescriptor.dup(diagnosticFd.getFileDescriptor()))) {
+      out.write(bytes);
+      out.flush();
+    }
+    catch (Exception ex) {
+      Log.w(TAG, "Cannot write diagnostic", ex);
+    }
+  }
+
+  /* System-recorded exit metadata survives a native crash or low-memory kill.
+   * Do not read unrelated packages, and do not upload anything automatically. */
+  private void reportPreviousExit() {
+    try {
+      ActivityManager am = (ActivityManager)getSystemService(Context.ACTIVITY_SERVICE);
+      if (am == null) return;
+      for (ApplicationExitInfo info : am.getHistoricalProcessExitReasons(getPackageName(), 0, 1)) {
+        startupDiagnostic("previous exit: timestamp=" + info.getTimestamp() +
+            " reason=" + info.getReason() + " status=" + info.getStatus() +
+            " description=" + info.getDescription());
+      }
+    }
+    catch (Exception ex) {
+      startupDiagnostic("previous exit unavailable: " + ex);
+    }
+  }
 
   @Override
   protected void onCreate(Bundle state) {
-    /* Runtime files must exist before native Blender init reads them. */
-    extractRuntimeIfNeeded();
-    setUpPythonInterpreter();
+    openStartupDiagnostic();
+    startupDiagnostic("onCreate: " + Build.MANUFACTURER + " " + Build.MODEL +
+        " Android=" + Build.VERSION.RELEASE + " API=" + Build.VERSION.SDK_INT +
+        " SoC=" + Build.SOC_MODEL + " ABI=" + java.util.Arrays.toString(Build.SUPPORTED_ABIS));
+    reportPreviousExit();
+    try {
+      startupDiagnostic("loading libblender.so");
+      System.loadLibrary("blender");
+      startupDiagnostic("libblender.so loaded; extracting runtime");
+      extractRuntimeIfNeeded();
+      startupDiagnostic("runtime extraction returned; setting up Python");
+      setUpPythonInterpreter();
+      startupDiagnostic("Python setup returned");
     /* Before super.onCreate: that is what starts the native activity, and the
      * log is opened as the first thing it does. */
-    chooseLogPath();
+    if (diagnosticFd == null) {
+      chooseLogPath();
+    }
+    else {
+      File output = Environment.isExternalStorageManager() ?
+          Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) :
+          getExternalFilesDir(null);
+      if (output != null) publishOutputDir(output);
+    }
     publishHardwareNames();
     /* Also before super.onCreate: the native side reads it while building argv. */
     publishLaunchFile(getIntent());
+    startupDiagnostic("calling NativeActivity.onCreate");
     super.onCreate(state);
+    startupDiagnostic("NativeActivity.onCreate returned");
     announceLogPath();
     /* Sensor variant, so the tablet can be picked up from either side. Plain
      * LANDSCAPE names one direction, which leaves the app upside down after a
@@ -93,6 +192,22 @@ public class BlenderActivity extends NativeActivity {
 
     inputView = new InputView(this);
     addContentView(inputView, new ViewGroup.LayoutParams(1, 1));
+    startupDiagnostic("Java onCreate complete");
+    }
+    catch (RuntimeException | Error ex) {
+      startupDiagnostic("startup exception: " + Log.getStackTraceString(ex));
+      throw ex;
+    }
+  }
+
+  @Override
+  protected void onDestroy() {
+    try {
+      super.onDestroy();
+    }
+    finally {
+      closeDiagnostic();
+    }
   }
 
   /* Scoped storage confines the app to its sandbox, but Blender opens and saves

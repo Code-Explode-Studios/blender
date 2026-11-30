@@ -81,6 +81,24 @@ static bool ghost_android_try_log(const std::string &dir, const char *what)
  * the last, ending at app storage, which always is. */
 static void ghost_android_open_log(struct android_app *app)
 {
+  /* Java opens a MediaStore Downloads file before dlopen. Duplicate the
+   * process-local descriptor so it survives activity-side cleanup. */
+  if (const char *value = getenv("BLENDER_ANDROID_DIAGNOSTIC_FD")) {
+    char *end = nullptr;
+    const long fd = strtol(value, &end, 10);
+    if (end != value && *end == '\0' && fd >= 0 && fd <= 2147483647L) {
+      const int copy = dup(int(fd));
+      if (copy >= 0) {
+        g_stdio_log = fdopen(copy, "a");
+        if (g_stdio_log != nullptr) {
+          fprintf(g_stdio_log, "[native] android_main entered\n");
+          fflush(g_stdio_log);
+          return;
+        }
+        close(copy);
+      }
+    }
+  }
   if (!g_log_path.empty()) {
     const std::string dir = g_log_path.substr(0, g_log_path.find_last_of('/'));
     g_log_path.clear();
@@ -149,6 +167,10 @@ namespace blender {
 void GHOST_androidfinalize(bContext *C)
 {
   g_context = C;
+  if (g_stdio_log != nullptr) {
+    fprintf(g_stdio_log, "[native] Blender context initialized\n");
+    fflush(g_stdio_log);
+  }
 }
 }  // namespace blender
 
@@ -242,7 +264,15 @@ static void on_app_cmd(android_app *app, int32_t cmd)
         for (const char *arg : argv) {
           __android_log_print(ANDROID_LOG_INFO, "blender", "[BlenderAndroid] argv: %s", arg);
         }
-        blender::GHOST_android_launch(int(argv.size()), argv.data());
+        if (g_stdio_log != nullptr) {
+          fprintf(g_stdio_log, "[native] launching Blender core\n");
+          fflush(g_stdio_log);
+        }
+        const int launch_result = blender::GHOST_android_launch(int(argv.size()), argv.data());
+        if (g_stdio_log != nullptr) {
+          fprintf(g_stdio_log, "[native] Blender core returned %d\n", launch_result);
+          fflush(g_stdio_log);
+        }
         /* A later tap arrives through onNewIntent and must not find a stale path. */
         unsetenv("BLENDER_ANDROID_OPEN_FILE");
         g_blender_launched = true;
