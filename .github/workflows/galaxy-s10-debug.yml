@@ -1,0 +1,89 @@
+name: Galaxy S10 diagnostic APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [galaxy-s10-compatibility]
+permissions:
+  contents: read
+concurrency:
+  group: s10-debug-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout source (fetch LFS from upstream later)
+        uses: actions/checkout@v4
+        with:
+          lfs: false
+          submodules: false
+          persist-credentials: false
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+      - name: Prepare host tools and disk
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          sudo apt-get update
+          sudo apt-get install -y clang-18 cmake ninja-build patchelf zip unzip git-lfs openjdk-17-jdk python3 build-essential pkg-config
+          df -h
+          cmake --version
+      - name: Install matching Android SDK and NDK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -e "$HOME/android-sdk" ]; then ln -s "$SDK" "$HOME/android-sdk"; fi
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          (set +o pipefail; yes | "$SDKMANAGER" --licenses >/dev/null)
+          "$SDKMANAGER" --channel=3 'ndk;30.0.14904198-beta1' 'platform-tools' 'build-tools;35.0.1' 'platforms;android-35'
+      - name: Fetch upstream assets and pinned prebuilt libraries
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git config --local lfs.url https://projects.blender.org/blender/blender.git/info/lfs
+          git config --local credential.https://projects.blender.org.helper '!f() { echo username=; echo password=; }; f'
+          git lfs install --local
+          GIT_TERMINAL_PROMPT=0 git lfs pull
+          GIT_TERMINAL_PROMPT=0 git -c submodule.lib/linux_x64.update=checkout submodule update --init lib/linux_x64
+          GIT_TERMINAL_PROMPT=0 git submodule update --init lib/android_arm64
+          df -h
+      - name: Install matching Vulkan headers
+        shell: bash
+        run: |
+          set -euxo pipefail
+          VER=1.4.341
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/vulkan-headers.tar.gz" "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v$VER.tar.gz"
+          tar -xzf "$RUNNER_TEMP/vulkan-headers.tar.gz" -C "$RUNNER_TEMP"
+          mkdir -p ../blender_build_android/lib/vulkan_headers
+          cp -R "$RUNNER_TEMP/Vulkan-Headers-$VER/include" ../blender_build_android/lib/vulkan_headers/include
+      - name: Build Lite vendor-driver diagnostic APK
+        shell: bash
+        env:
+          ANDROID_HOST_CC: clang-18
+          ANDROID_HOST_CXX: clang++-18
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+          BLENDER_ANDROID_DEBUGGABLE: '1'
+        run: |
+          set -euxo pipefail
+          bash build_files/android/build_apk.sh lite 2>&1 | tee "$RUNNER_TEMP/s10-build.log"
+          mkdir -p diagnostic-artifacts
+          cp ../blender_build_android/android_apk_stage_lite/blender-lite.apk diagnostic-artifacts/blender-s10-debug.apk
+          (cd diagnostic-artifacts && sha256sum blender-s10-debug.apk > SHA256SUMS.txt)
+      - name: Upload APK and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-s10-debug
+          path: diagnostic-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s10-build-log
+          path: ${{ runner.temp }}/s10-build.log
+          if-no-files-found: warn
+          retention-days: 7
