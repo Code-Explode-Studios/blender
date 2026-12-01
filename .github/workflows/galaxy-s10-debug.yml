@@ -1,6 +1,12 @@
 name: Galaxy S10 diagnostic APK
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "auto chooses quick only for compatible changes; full forces a native rebuild"
+        type: choice
+        options: [auto, full]
+        default: auto
   push:
     branches: [galaxy-s10-compatibility]
 permissions:
@@ -18,12 +24,85 @@ jobs:
       - name: Checkout source (fetch LFS from upstream later)
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           lfs: false
           submodules: false
           persist-credentials: false
         env:
           GIT_LFS_SKIP_SMUDGE: '1'
+      - name: Select safe build mode
+        id: mode
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_MODE: ${{ inputs.mode || 'auto' }}
+        run: |
+          set -euo pipefail
+          echo "kind=full" >> "$GITHUB_OUTPUT"
+          echo "native_commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          if [ "$REQUESTED_MODE" = full ]; then exit 0; fi
+          if ! gh release view s10-debug --json body,assets > "$RUNNER_TEMP/base-release.json"; then exit 0; fi
+          # A quick release records the original native commit; a legacy full
+          # release records only Source commit. Check lineage and every diff.
+          base=$(python3 - "$RUNNER_TEMP/base-release.json" <<'PY'
+          import json, re, sys
+          release = json.load(open(sys.argv[1]))
+          assets = {a["name"] for a in release["assets"]}
+          if not {"blender-s10-debug.apk", "SHA256SUMS.txt"} <= assets:
+              raise SystemExit(0)
+          body = release["body"]
+          m = re.search(r"Native source commit: ([0-9a-f]{40})", body) or re.search(r"Source commit: ([0-9a-f]{40})", body)
+          if m: print(m.group(1))
+          PY
+          )
+          if [ -z "$base" ] || ! git merge-base --is-ancestor "$base" "$GITHUB_SHA"; then exit 0; fi
+          while IFS= read -r file; do
+            case "$file" in
+              build_files/android/apk/app/src/main/java/*|build_files/android/apk/app/src/main/res/*|build_files/android/apk/app/src/main/AndroidManifest.xml|build_files/android/apk/quick_repack.sh|.github/workflows/galaxy-s10-debug.yml) ;;
+              build_files/android/apk/package.sh)
+                # Only Java/resources/signing tail may change, not native staging.
+                old=$(git show "$base:$file" | sed '/^echo "\[apk\] compiling BlenderActivity"$/,$d')
+                new=$(sed '/^echo "\[apk\] compiling BlenderActivity"$/,$d' "$file")
+                if [ "$old" != "$new" ]; then exit 0; fi ;;
+              *) echo "Native/full input changed: $file"; exit 0 ;;
+            esac
+          done < <(git diff --no-renames --name-only "$base" "$GITHUB_SHA")
+          # Don't silently reuse binaries after toolchain version changes.
+          old_ndk=$(git show "$base:.github/workflows/galaxy-s10-debug.yml" | grep -m1 'ANDROID_NDK_VERSION:' || true)
+          new_ndk=$(grep -m1 'ANDROID_NDK_VERSION:' .github/workflows/galaxy-s10-debug.yml || true)
+          if [ "$old_ndk" != "$new_ndk" ]; then exit 0; fi
+          echo "kind=quick" >> "$GITHUB_OUTPUT"
+          echo "native_commit=$base" >> "$GITHUB_OUTPUT"
+          # CI-only setup changes get a smoke test, not a redundant release.
+          source_commit=$(python3 -c 'import json,re,sys; m=re.search(r"Source commit: ([0-9a-f]{40})",json.load(open(sys.argv[1]))["body"]); print(m.group(1) if m else "")' "$RUNNER_TEMP/base-release.json")
+          if [ -n "$source_commit" ] && git merge-base --is-ancestor "$source_commit" "$GITHUB_SHA"; then
+            if ! git diff --name-only "$source_commit" "$GITHUB_SHA" | grep -qE '^build_files/android/apk/(app/src/main/|package\.sh$)'; then
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          echo "Quick mode: reusing native engine from $base"
+      - name: Quick repack existing release
+        if: steps.mode.outputs.kind == 'quick'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+          BLENDER_ANDROID_DEBUGGABLE: '1'
+        run: |
+          set -euxo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          (set +o pipefail; yes | "$SDKMANAGER" --licenses >/dev/null)
+          "$SDKMANAGER" 'build-tools;35.0.1' 'platforms;android-35'
+          mkdir -p "$RUNNER_TEMP/base-apk" Build
+          gh release download s10-debug --pattern blender-s10-debug.apk --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/base-apk"
+          (cd "$RUNNER_TEMP/base-apk" && sha256sum -c SHA256SUMS.txt)
+          bash build_files/android/apk/quick_repack.sh "$RUNNER_TEMP/base-apk/blender-s10-debug.apk" "$RUNNER_TEMP/quick-build"
+          cp "$RUNNER_TEMP/quick-build/quick-stage/blender-lite.apk" Build/blender-s10-debug.apk
+          (cd Build && sha256sum blender-s10-debug.apk > SHA256SUMS.txt)
       - name: Prepare host tools and disk
+        if: steps.mode.outputs.kind == 'full'
         shell: bash
         run: |
           set -euxo pipefail
@@ -33,6 +112,7 @@ jobs:
           df -h
           cmake --version
       - name: Install matching Android SDK and NDK
+        if: steps.mode.outputs.kind == 'full'
         shell: bash
         run: |
           set -euxo pipefail
@@ -44,6 +124,7 @@ jobs:
           test -f "$SDK/ndk/$ANDROID_NDK_VERSION/build/cmake/android.toolchain.cmake"
           cat "$SDK/ndk/$ANDROID_NDK_VERSION/source.properties"
       - name: Fetch upstream assets and pinned prebuilt libraries
+        if: steps.mode.outputs.kind == 'full'
         shell: bash
         run: |
           set -euxo pipefail
@@ -55,6 +136,7 @@ jobs:
           GIT_TERMINAL_PROMPT=0 git submodule update --init lib/android_arm64
           df -h
       - name: Install matching Vulkan headers
+        if: steps.mode.outputs.kind == 'full'
         shell: bash
         run: |
           set -euxo pipefail
@@ -64,6 +146,7 @@ jobs:
           mkdir -p ../blender_build_android/lib/vulkan_headers
           cp -R "$RUNNER_TEMP/Vulkan-Headers-$VER/include" ../blender_build_android/lib/vulkan_headers/include
       - name: Build Lite vendor-driver diagnostic APK
+        if: steps.mode.outputs.kind == 'full'
         shell: bash
         env:
           ANDROID_HOST_CC: clang-18
@@ -78,10 +161,13 @@ jobs:
           (cd Build && sha256sum blender-s10-debug.apk > SHA256SUMS.txt)
           df -h
       - name: Publish direct APK download
+        if: steps.mode.outputs.publish == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          NATIVE_COMMIT: ${{ steps.mode.outputs.native_commit }}
+          BUILD_KIND: ${{ steps.mode.outputs.kind }}
         run: |
           set -euo pipefail
           tag=s10-debug
@@ -89,5 +175,5 @@ jobs:
             gh release create "$tag" --repo "$GH_REPO" --target "$GITHUB_SHA" --title "Galaxy S10 diagnostic APK" --notes "Rolling experimental ARM64 Lite diagnostic build. Source: galaxy-s10-compatibility." --prerelease
           fi
           gh release upload "$tag" Build/blender-s10-debug.apk Build/SHA256SUMS.txt --clobber --repo "$GH_REPO"
-          gh release edit "$tag" --repo "$GH_REPO" --notes "Rolling experimental ARM64 Lite diagnostic build. Source commit: $GITHUB_SHA. Build run: $GITHUB_RUN_ID. Back up existing Blender data before replacing an differently signed APK."
+          gh release edit "$tag" --repo "$GH_REPO" --notes "Rolling experimental ARM64 Lite diagnostic build. Source commit: $GITHUB_SHA. Native source commit: $NATIVE_COMMIT. Build mode: $BUILD_KIND. Build run: $GITHUB_RUN_ID. Back up existing Blender data before replacing a differently signed APK."
           gh release view "$tag" --repo "$GH_REPO" --json assets,url
