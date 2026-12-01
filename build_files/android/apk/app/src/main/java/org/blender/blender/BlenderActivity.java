@@ -143,6 +143,30 @@ public class BlenderActivity extends NativeActivity {
         startupDiagnostic("previous exit: timestamp=" + info.getTimestamp() +
             " reason=" + info.getReason() + " status=" + info.getStatus() +
             " description=" + info.getDescription());
+        if (info.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+          /* Android 12+ exposes the native tombstone for our own process.
+           * Preserve its binary protobuf as base64 in the text log so the
+           * full abort message, frames and build IDs can be decoded off-device. */
+          try (InputStream trace = info.getTraceInputStream()) {
+            if (trace == null) {
+              startupDiagnostic("Native tombstone unavailable from Android");
+            }
+            else {
+              java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+              byte[] chunk = new byte[8192];
+              int count;
+              while ((count = trace.read(chunk)) != -1 && buffer.size() < 4 * 1024 * 1024) {
+                buffer.write(chunk, 0, count);
+              }
+              startupDiagnostic("native tombstone protobuf base64 (" + buffer.size() + " bytes):");
+              startupDiagnostic(android.util.Base64.encodeToString(buffer.toByteArray(),
+                  android.util.Base64.NO_WRAP));
+            }
+          }
+          catch (Exception ex) {
+            startupDiagnostic("Native tombstone read failed: " + ex);
+          }
+        }
       }
     }
     catch (Exception ex) {
@@ -158,6 +182,9 @@ public class BlenderActivity extends NativeActivity {
         " SoC=" + Build.SOC_MODEL + " ABI=" + java.util.Arrays.toString(Build.SUPPORTED_ABIS));
     reportPreviousExit();
     try {
+      startupDiagnostic("diagnostic revision 2; loading libc++_shared.so");
+      System.loadLibrary("c++_shared");
+      startupDiagnostic("libc++_shared.so loaded");
       startupDiagnostic("loading libblender.so");
       System.loadLibrary("blender");
       startupDiagnostic("libblender.so loaded; extracting runtime");
