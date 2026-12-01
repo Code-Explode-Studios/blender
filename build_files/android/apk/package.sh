@@ -350,9 +350,38 @@ echo "[apk] runtime payload: $(du -sh "$ASSETS/blender_runtime.zip" | cut -f1)"
 
 echo "[apk] compiling BlenderActivity"
 mkdir -p "$STAGE/javac" "$STAGE/dex"
+JAVA_SOURCES=("$SCRIPT_DIR/app/src/main/java/org/blender/blender/BlenderActivity.java")
+# A transitive SDL3 dependency can export JNI_OnLoad even with WITH_SDL=OFF.
+# Android resolves that hook during System.loadLibrary("blender"). Package
+# the real, version-matched SDL Java classes rather than dummy JNI stubs.
+if [ -f "$JNI/libSDL3.so" ]; then
+  SDL_VERSION=3.4.2
+  SDL_ARCHIVE="$BUILD_BASE/SDL3-$SDL_VERSION.tar.gz"
+  SDL_JAVA="$STAGE/sdl-java"
+  mkdir -p "$SDL_JAVA"
+  if [ ! -f "$SDL_ARCHIVE" ]; then
+    curl -fL --retry 3 -o "$SDL_ARCHIVE.tmp" \
+      "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION/SDL3-$SDL_VERSION.tar.gz"
+    mv "$SDL_ARCHIVE.tmp" "$SDL_ARCHIVE"
+  fi
+  # Match Blender's pinned dependency recipe, including its upstream hash.
+  python3 - "$SDL_ARCHIVE" <<'SDL_HASH_CHECK'
+import hashlib
+import sys
+with open(sys.argv[1], "rb") as f:
+    actual = hashlib.file_digest(f, "md5").hexdigest()
+if actual != "b488ea1ede947c06855588314effe905":
+    raise SystemExit("SDL source archive hash mismatch: " + actual)
+SDL_HASH_CHECK
+  tar -xzf "$SDL_ARCHIVE" -C "$SDL_JAVA" --strip-components=1 \
+    "SDL3-$SDL_VERSION/android-project/app/src/main/java/org/libsdl/app"
+  SDL_PACKAGE="$SDL_JAVA/android-project/app/src/main/java/org/libsdl/app"
+  test -f "$SDL_PACKAGE/SDLActivity.java"
+  for java in "$SDL_PACKAGE"/*.java; do JAVA_SOURCES+=("$java"); done
+  echo "[apk] bundled SDL $SDL_VERSION Android JNI classes"
+fi
 "$JAVA_HOME/bin/javac" -classpath "$ANDROID_JAR" -source 17 -target 17 \
-  -d "$STAGE/javac" \
-  "$SCRIPT_DIR/app/src/main/java/org/blender/blender/BlenderActivity.java"
+  -d "$STAGE/javac" "${JAVA_SOURCES[@]}"
 "$BT/d8" --min-api "$ANDROID_API" --output "$STAGE/dex" \
   $(find "$STAGE/javac" -name '*.class')
 
