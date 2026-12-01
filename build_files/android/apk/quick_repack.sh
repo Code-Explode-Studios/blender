@@ -25,7 +25,7 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
         name = entry.filename
         if entry.is_dir() or not name.startswith(("lib/arm64-v8a/", "assets/")):
             continue
-        if name in seen or ".." in pathlib.PurePosixPath(name).parts or "\\" in name:
+        if name in seen or ".." in pathlib.PurePosixPath(name).parts or chr(92) in name:
             raise SystemExit("unsafe or duplicate APK member: " + name)
         seen.add(name)
         dest = pathlib.Path(sys.argv[2]) / name
@@ -40,7 +40,7 @@ PY
 # This marker is the boundary after native staging in package.sh; fail closed
 # if upstream moves it. No native staging or compilation is executed here.
 test "$(grep -Fxc 'echo "[apk] compiling BlenderActivity"' "$SCRIPT_DIR/package.sh")" = 1
-sed -n '/^echo "\\[apk\\] compiling BlenderActivity"$/,$p' "$SCRIPT_DIR/package.sh" > "$STAGE/assemble.sh"
+sed -n '/^echo "\[apk\] compiling BlenderActivity"$/,$p' "$SCRIPT_DIR/package.sh" > "$STAGE/assemble.sh"
 test -s "$STAGE/assemble.sh"
 bash -n "$STAGE/assemble.sh"
 source "$STAGE/assemble.sh"
