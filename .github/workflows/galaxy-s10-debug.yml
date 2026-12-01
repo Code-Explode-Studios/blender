@@ -4,7 +4,7 @@ on:
   push:
     branches: [galaxy-s10-compatibility]
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: s10-debug-${{ github.ref }}
   cancel-in-progress: true
@@ -73,21 +73,21 @@ jobs:
         run: |
           set -euxo pipefail
           bash build_files/android/build_apk.sh lite 2>&1 | tee "$RUNNER_TEMP/s10-build.log"
-          mkdir -p diagnostic-artifacts
-          cp ../blender_build_android/android_apk_stage_lite/blender-lite.apk diagnostic-artifacts/blender-s10-debug.apk
-          (cd diagnostic-artifacts && sha256sum blender-s10-debug.apk > SHA256SUMS.txt)
-      - name: Upload APK and checksum
-        uses: actions/upload-artifact@v4
-        with:
-          name: blender-s10-debug
-          path: diagnostic-artifacts/
-          if-no-files-found: error
-          retention-days: 7
-      - name: Upload build log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: s10-build-log
-          path: ${{ runner.temp }}/s10-build.log
-          if-no-files-found: warn
-          retention-days: 7
+          mkdir -p Build
+          cp ../blender_build_android/android_apk_stage_lite/blender-lite.apk Build/blender-s10-debug.apk
+          (cd Build && sha256sum blender-s10-debug.apk > SHA256SUMS.txt)
+          df -h
+      - name: Publish direct APK download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=s10-debug
+          if ! gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GH_REPO" --target "$GITHUB_SHA" --title "Galaxy S10 diagnostic APK" --notes "Rolling experimental ARM64 Lite diagnostic build. Source: galaxy-s10-compatibility." --prerelease
+          fi
+          gh release upload "$tag" Build/blender-s10-debug.apk Build/SHA256SUMS.txt --clobber --repo "$GH_REPO"
+          gh release edit "$tag" --repo "$GH_REPO" --notes "Rolling experimental ARM64 Lite diagnostic build. Source commit: $GITHUB_SHA. Build run: $GITHUB_RUN_ID. Back up existing Blender data before replacing an differently signed APK."
+          gh release view "$tag" --repo "$GH_REPO" --json assets,url
