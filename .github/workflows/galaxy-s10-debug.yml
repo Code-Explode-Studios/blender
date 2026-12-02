@@ -87,12 +87,22 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
           BLENDER_ANDROID_DEBUGGABLE: '1'
         run: |
           set -euxo pipefail
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          export ANDROID_HOME="$SDK"
+          export JAVA_HOME="${JAVA_HOME_17_X64:-${JAVA_HOME:-}}"
+          if [ ! -x "$JAVA_HOME/bin/javac" ]; then
+            echo "Runner Java 17 not available: $JAVA_HOME"
+            sudo apt-get update
+            sudo apt-get install -y openjdk-17-jdk
+            export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+          fi
+          "$JAVA_HOME/bin/java" -version
+          "$JAVA_HOME/bin/javac" -version
+          export PATH="$JAVA_HOME/bin:$PATH"
           # Modern sdkmanager requires Java 21; keep Java 17 for APK compilation.
           if [ ! -x "$SDK/build-tools/35.0.1/apksigner" ] || [ ! -f "$SDK/platforms/android-35/android.jar" ]; then
             SDK_JAVA_HOME="${JAVA_HOME_21_X64:?Runner Java 21 is unavailable}"
@@ -104,7 +114,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/base-apk" Build
           gh release download s10-debug --pattern blender-s10-debug.apk --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/base-apk"
           (cd "$RUNNER_TEMP/base-apk" && sha256sum -c SHA256SUMS.txt)
-          bash build_files/android/apk/quick_repack.sh "$RUNNER_TEMP/base-apk/blender-s10-debug.apk" "$RUNNER_TEMP/quick-build"
+          bash -x build_files/android/apk/quick_repack.sh "$RUNNER_TEMP/base-apk/blender-s10-debug.apk" "$RUNNER_TEMP/quick-build"
           cp "$RUNNER_TEMP/quick-build/quick-stage/blender-lite.apk" Build/blender-s10-debug.apk
           (cd Build && sha256sum blender-s10-debug.apk > SHA256SUMS.txt)
       - name: Prepare host tools and disk
