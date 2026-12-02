@@ -77,7 +77,7 @@ jobs:
           # CI-only setup changes get a smoke test, not a redundant release.
           source_commit=$(python3 -c 'import json,re,sys; m=re.search(r"Source commit: ([0-9a-f]{40})",json.load(open(sys.argv[1]))["body"]); print(m.group(1) if m else "")' "$RUNNER_TEMP/base-release.json")
           if [ -n "$source_commit" ] && git merge-base --is-ancestor "$source_commit" "$GITHUB_SHA"; then
-            if ! git diff --name-only "$source_commit" "$GITHUB_SHA" | grep -qE '^build_files/android/apk/(app/src/main/|package\.sh$)'; then
+            if ! git diff --name-only "$source_commit" "$GITHUB_SHA" | grep -E '^build_files/android/apk/(app/src/main/|package\.sh$)'; then
               echo "publish=false" >> "$GITHUB_OUTPUT"
             fi
           fi
@@ -93,8 +93,14 @@ jobs:
           set -euxo pipefail
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-          (set +o pipefail; yes | "$SDKMANAGER" --licenses >/dev/null)
-          "$SDKMANAGER" 'build-tools;35.0.1' 'platforms;android-35'
+          # Modern sdkmanager requires Java 21; keep Java 17 for APK compilation.
+          if [ ! -x "$SDK/build-tools/35.0.1/apksigner" ] || [ ! -f "$SDK/platforms/android-35/android.jar" ]; then
+            SDK_JAVA_HOME="${JAVA_HOME_21_X64:?Runner Java 21 is unavailable}"
+            (set +o pipefail; yes | JAVA_HOME="$SDK_JAVA_HOME" "$SDKMANAGER" --licenses)
+            JAVA_HOME="$SDK_JAVA_HOME" "$SDKMANAGER" 'build-tools;35.0.1' 'platforms;android-35'
+          fi
+          test -x "$SDK/build-tools/35.0.1/apksigner"
+          test -f "$SDK/platforms/android-35/android.jar"
           mkdir -p "$RUNNER_TEMP/base-apk" Build
           gh release download s10-debug --pattern blender-s10-debug.apk --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/base-apk"
           (cd "$RUNNER_TEMP/base-apk" && sha256sum -c SHA256SUMS.txt)
