@@ -343,6 +343,14 @@ echo "[apk] stripping native libraries"
 for so in "$JNI"/*.so; do
   "$ANDROID_LLVM_BIN/llvm-strip" --strip-unneeded "$so" 2>/dev/null || true
 done
+# Check the exact stripped ELF that will ship, not just the linker map.
+# Android NativeActivity cannot start if this symbol is missing or undefined.
+"$ANDROID_LLVM_BIN/llvm-nm" --dynamic --defined-only --format=posix "$JNI/libblender.so" |
+  awk '$1 == "ANativeActivity_onCreate" && $2 == "T" {found=1} END {exit !found}' || {
+    echo "[apk] ERROR: libblender.so does not export ANativeActivity_onCreate" >&2
+    exit 1
+  }
+echo "[apk] verified NativeActivity entry point in stripped libblender.so"
 echo "[apk] bundled $(ls "$JNI" | wc -l | tr -d ' ') native libraries ($(du -sh "$JNI" | cut -f1))"
 
 ( cd "$PAYLOAD" && zip -qr -X "$ASSETS/blender_runtime.zip" . )

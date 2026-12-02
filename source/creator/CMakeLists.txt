@@ -351,6 +351,11 @@ elseif(ANDROID)
   # Creates `libblender.so`, loaded by SDLActivity from the APK, which then calls
   # the Android specific SDL main entry point in creator_android.cc.
   add_library(blender SHARED ${SRC})
+  if(WITH_GHOST_ANDROID)
+    # NativeActivity looks this symbol up with dlsym, not a C/C++ reference.
+    # Pull its object from bf_intern_ghost's static archive and retain it.
+    target_link_options(blender PRIVATE "LINKER:--undefined=ANativeActivity_onCreate")
+  endif()
 else()
   add_executable(blender ${EXETYPE} ${SRC})
   if(WITH_CPU_CHECK)

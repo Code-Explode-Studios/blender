@@ -195,9 +195,12 @@ elseif(WITH_GHOST_ANDROID AND ANDROID)
   add_definitions(-DWITH_GHOST_ANDROID)
 
   # NativeActivity glue ships with the NDK as source.
-  list(APPEND SRC
-    ${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c
-  )
+  set(_android_glue "${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c")
+  list(APPEND SRC "${_android_glue}")
+  # The creator version script hides other symbols, but the entry point must
+  # first have default ELF visibility to be eligible for dynamic export.
+  set_source_files_properties("${_android_glue}" PROPERTIES COMPILE_OPTIONS "-fvisibility=default")
+  unset(_android_glue)
   list(APPEND INC_SYS
     ${ANDROID_NDK}/sources/android/native_app_glue
   )
