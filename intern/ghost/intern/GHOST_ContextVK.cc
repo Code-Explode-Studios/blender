@@ -1957,6 +1957,36 @@ GHOST_TSuccess GHOST_ContextVK::recreateSurface()
                                  device_vk.use_vk_ext_swapchain_colorspace;
   return recreateSwapchain(use_hdr_swapchain);
 }
+#elif defined(__ANDROID__)
+GHOST_TSuccess GHOST_ContextVK::setAndroidNativeWindow(ANativeWindow *native_window)
+{
+  native_window_ = native_window;
+  if (!vulkan_instance.has_value() || !vulkan_instance->device.has_value()) {
+    return GHOST_kFailure;
+  }
+  GHOST_InstanceVK &instance_vk = vulkan_instance.value();
+  GHOST_DeviceVK &device_vk = instance_vk.device.value();
+  destroySwapchain();
+  acquired_swapchain_image_index_.reset();
+  if (surface_ != VK_NULL_HANDLE) {
+    volk::vkDestroySurfaceKHR(instance_vk.vk_instance, surface_, nullptr);
+    surface_ = VK_NULL_HANDLE;
+  }
+  frame_data_.resize(2);
+  render_frame_ = 0;
+  if (!native_window_) {
+    return GHOST_kSuccess;
+  }
+  VkAndroidSurfaceCreateInfoKHR info = {};
+  info.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+  info.window = native_window_;
+  VK_CHECK(volk::vkCreateAndroidSurfaceKHR(instance_vk.vk_instance, &info, nullptr, &surface_),
+           GHOST_kFailure);
+  const bool use_hdr_swapchain = hdr_info_ &&
+                                 (hdr_info_->wide_gamut_enabled || hdr_info_->hdr_enabled) &&
+                                 device_vk.use_vk_ext_swapchain_colorspace;
+  return recreateSwapchain(use_hdr_swapchain);
+}
 #endif
 
 std::vector<const char *> GHOST_ContextVK::getPlatformSpecificSurfaceExtensions() const

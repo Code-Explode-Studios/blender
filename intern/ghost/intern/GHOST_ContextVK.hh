@@ -196,6 +196,9 @@ class GHOST_ContextVK : public GHOST_Context {
 #ifdef WITH_GHOST_SDL
   /** Recreate the SDL presentation surface and swapchain. */
   GHOST_TSuccess recreateSurface();
+#elif defined(__ANDROID__)
+  /** Replace or detach the NativeActivity presentation window. */
+  GHOST_TSuccess setAndroidNativeWindow(ANativeWindow *native_window);
 #endif
 
 #ifdef WITH_GHOST_WAYLAND

@@ -83,9 +83,7 @@ bool GHOST_WindowAndroid::getValid() const
 
 void GHOST_WindowAndroid::setNativeWindow(ANativeWindow *native_window)
 {
-  if (native_window_) {
-    ANativeWindow_release(native_window_);
-  }
+  ANativeWindow *previous_window = native_window_;
   native_window_ = native_window;
   if (native_window_) {
     ANativeWindow_acquire(native_window_);
@@ -96,9 +94,14 @@ void GHOST_WindowAndroid::setNativeWindow(ANativeWindow *native_window)
   /* Rebuild the Vulkan surface/swapchain for the replaced native window, else we
    * keep presenting to a dead surface (black screen after doze/wake or rotation). */
   if (GHOST_ContextVK *context = dynamic_cast<GHOST_ContextVK *>(getContext())) {
-    context->setAndroidNativeWindow(native_window_);
+    if (context->setAndroidNativeWindow(native_window_) != GHOST_kSuccess) {
+      __android_log_print(ANDROID_LOG_ERROR, "blender", "Failed to replace Vulkan surface");
+    }
   }
 #endif
+  if (previous_window) {
+    ANativeWindow_release(previous_window);
+  }
 }
 
 GHOST_Context *GHOST_WindowAndroid::newDrawingContext(GHOST_TDrawingContextType type)
