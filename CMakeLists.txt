@@ -340,8 +340,8 @@ option(WITH_GHOST_DEBUG "Enable debugging output for the GHOST library" OFF)
 mark_as_advanced(WITH_GHOST_DEBUG)
 
 if(ANDROID)
-  # Currently SDL is the only supported GHOST backend for Android, unconditionally enable.
-  set(WITH_GHOST_SDL ON)
+  # The APK uses NativeActivity, not SDLActivity.
+  set(WITH_GHOST_SDL OFF)
 else()
   option(WITH_GHOST_SDL "\
 Enable building Blender against SDL for windowing rather than the native APIs"
@@ -1637,7 +1637,9 @@ endif()
 # - WIN32
 # - APPLE
 
-if((UNIX AND NOT APPLE) OR ANDROID)
+if(ANDROID)
+  include(build_files/cmake/platform/platform_android.cmake)
+elseif(UNIX AND NOT APPLE)
   include(build_files/cmake/platform/platform_unix.cmake)
 elseif(WIN32)
   include(build_files/cmake/platform/platform_win32.cmake)

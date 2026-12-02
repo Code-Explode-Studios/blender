@@ -341,15 +341,11 @@ if(WITH_PYTHON_MODULE)
   endif()
 
 elseif(ANDROID)
-  list(APPEND SRC
-    creator_android.cc
-  )
-  list(APPEND LIB
-    bf::dependencies::optional::sdl
-  )
+  if(NOT WITH_GHOST_ANDROID)
+    message(FATAL_ERROR "NativeActivity APK requires WITH_GHOST_ANDROID")
+  endif()
 
-  # Creates `libblender.so`, loaded by SDLActivity from the APK, which then calls
-  # the Android specific SDL main entry point in creator_android.cc.
+  # Creates libblender.so, loaded by Android NativeActivity.
   add_library(blender SHARED ${SRC})
   if(WITH_GHOST_ANDROID)
     # NativeActivity looks this symbol up with dlsym, not a C/C++ reference.

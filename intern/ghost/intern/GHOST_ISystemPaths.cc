@@ -14,6 +14,8 @@
 
 #ifdef WIN32
 #  include "GHOST_SystemPathsWin32.hh"
+#elif defined(WITH_GHOST_ANDROID)
+#  include "GHOST_SystemPathsAndroid.hh"
 #elif defined(__APPLE__)
 #  include "GHOST_SystemPathsCocoa.hh"
 #else
@@ -28,6 +30,8 @@ GHOST_TSuccess GHOST_ISystemPaths::create()
   if (!system_paths_) {
 #ifdef WIN32
     system_paths_ = new GHOST_SystemPathsWin32();
+#elif defined(WITH_GHOST_ANDROID)
+    system_paths_ = new GHOST_SystemPathsAndroid();
 #elif defined(__APPLE__)
     system_paths_ = new GHOST_SystemPathsCocoa();
 #else

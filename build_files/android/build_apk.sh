@@ -75,6 +75,11 @@ cmake -S . -B "$BUILD" -G Ninja \
   -DANDROID_ABI="$ANDROID_ABI" -DANDROID_PLATFORM="android-$ANDROID_API" \
   -DHOST_C_COMPILER="$ANDROID_HOST_CC" -DHOST_CXX_COMPILER="$ANDROID_HOST_CXX" \
   -DBLENDER_ANDROID_CONFIG="$CONFIG" "${ADRENOTOOLS_ARGS[@]}" "${OIDN_ARGS[@]}"
+# Reject the wrong backend before spending an hour compiling it.
+if ! grep -q 'GHOST_AndroidMain.cc' "$BUILD/build.ninja" || ! grep -q 'android_native_app_glue.c' "$BUILD/build.ninja"; then
+  echo "ERROR: NativeActivity sources missing from generated Ninja graph" >&2
+  exit 1
+fi
 ninja -C "$BUILD" blender
 # Built separately: nothing links them, the glTF add-on dlopens them. Only the
 # configs that enable the codecs define these targets, so ask ninja first.
