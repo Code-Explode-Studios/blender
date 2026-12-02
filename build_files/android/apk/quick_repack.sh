@@ -4,7 +4,11 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-source "$REPO_ROOT/build_files/android/env.sh"
+# APK-only builds do not need the NDK or the host C/C++ toolchain.
+export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
+export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}"
+export ANDROID_API="${ANDROID_API:-31}"
+export ANDROID_TARGET_API="${ANDROID_TARGET_API:-34}"
 BASE_APK="$(realpath "$1")"
 BUILD_BASE="$(realpath -m "$2")"
 STAGE="$BUILD_BASE/quick-stage"
@@ -13,8 +17,19 @@ ASSETS="$STAGE/assets"
 OUT="$STAGE/blender-lite.apk"
 BT="$ANDROID_HOME/build-tools/35.0.1"
 ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
-mkdir -p "$STAGE"
 test -f "$BASE_APK"
+test -x "$BT/aapt2"
+test -x "$BT/d8"
+test -x "$BT/zipalign"
+test -x "$BT/apksigner"
+test -x "$JAVA_HOME/bin/javac"
+test -f "$ANDROID_JAR"
+# Refuse a stale staging directory rather than reusing obsolete dex/resources.
+if [ -e "$STAGE" ]; then
+  echo "[quick] staging already exists: $STAGE" >&2
+  exit 1
+fi
+mkdir -p "$STAGE"
 "$BT/apksigner" verify "$BASE_APK"
 # Only copy the existing native libraries and assets, never its old dex or signature.
 python3 - "$BASE_APK" "$STAGE" <<'PY'
