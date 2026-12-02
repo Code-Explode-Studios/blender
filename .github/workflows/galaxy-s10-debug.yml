@@ -24,7 +24,7 @@ jobs:
       - name: Checkout source (fetch LFS from upstream later)
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 32
           lfs: false
           submodules: false
           persist-credentials: false
