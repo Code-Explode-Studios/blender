@@ -6990,6 +6990,14 @@ static void rna_def_userdef_input(BlenderRNA *brna)
   RNA_def_property_ui_text(
       prop, "Show Tablet Debug Values", "Show pressure values when using a paint operator");
 
+  prop = RNA_def_property(srna, "use_android_mobile_touch", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "tablet_flag", USER_TABLET_ANDROID_LEGACY_TOUCH);
+  RNA_def_property_ui_text(prop, "Mobile Touch Navigation",
+      "Orbit with one finger, pinch to zoom and double tap to select in the 3D viewport");
+  prop = RNA_def_property(srna, "show_android_touch_cursor", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "tablet_flag", USER_TABLET_ANDROID_TOUCH_CURSOR);
+  RNA_def_property_ui_text(prop, "Touch Cursor", "Show a software pointer at the last touch position");
+
   prop = RNA_def_property(srna, "use_touch_drawing", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "tablet_flag", USER_TABLET_TOUCH_DRAWING);
   RNA_def_property_ui_text(prop,

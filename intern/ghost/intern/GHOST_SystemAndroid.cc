@@ -41,7 +41,9 @@ static android_app *g_android_app = nullptr;
 static constexpr uint64_t TOUCH_LONG_PRESS_MS = 500;
 /* Movement past this (in pixels) makes the press a left-button drag. Sized for a
  * fingertip on a dense tablet panel, so resting jitter does not cancel a hold. */
-static constexpr int32_t TOUCH_SLOP_PX = 48;
+static constexpr int32_t TOUCH_SLOP_PX = 14;
+static constexpr uint64_t TOUCH_DOUBLE_TAP_MS = 350;
+static constexpr int32_t TOUCH_DOUBLE_TAP_SLOP_PX = 32;
 /* Movement past this (in pixels) means the finger is going somewhere, so the press must not be
  * turned into a right click while it travels. Well below the slop above, and above the jitter of a
  * finger that is genuinely resting. */
@@ -232,6 +234,14 @@ void GHOST_SystemAndroid::handleWindowFocus(bool gained)
   if (!window_) {
     return;
   }
+  if (!gained) {
+    touchEndPan();
+    touchCancelPending();
+    touch_drag_ = touch_tap_ = touch_double_tap_ = false;
+    touch_ignore_remaining_ = false;
+    touch_last_tap_valid_ = false;
+    gesture_active_ = false;
+  }
   /* Without this the window manager never learns the window is active, and it then treats every
    * button event as arriving at a window that is being entered: it takes the cursor position from
    * GHOST at that moment and writes it over the position the event carries.
@@ -367,6 +377,34 @@ int32_t GHOST_SystemAndroid::handleMotionEvent(AInputEvent *event)
     return 1;
   }
 
+  /* Never convert the final finger of a pinch into a new click or drag. */
+  if (count == 0) {
+    touchEndPan();
+    touchCancelPending();
+    touch_ignore_remaining_ = false;
+    gesture_active_ = false;
+    return 1;
+  }
+  if (count >= 2) {
+    touch_ignore_remaining_ = true;
+    touch_last_tap_valid_ = false;
+    touchCancelPending();
+    touch_drag_ = false;
+    touch_tap_ = false;
+    touch_double_tap_ = false;
+  }
+  else if (action == AMOTION_EVENT_ACTION_DOWN) {
+    touch_ignore_remaining_ = false;
+  }
+  else if (touch_ignore_remaining_) {
+    touchEndPan();
+    gesture_active_ = false;
+    if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) {
+      touch_ignore_remaining_ = false;
+    }
+    return 1;
+  }
+
   /* Three-finger drag: "Move the view" (Shift + middle mouse). Two fingers already orbit, so the
    * third finger is what buys the viewport a dedicated pan. Finish immediately when one of the
    * three fingers is lifted so a following two-finger gesture starts with clean state. */
@@ -410,7 +448,11 @@ int32_t GHOST_SystemAndroid::handleMotionEvent(AInputEvent *event)
    * scroll it. A gesture is never a click, so drop any press still waiting to
    * be classified. */
   if (count >= 2) {
-    touchCancelPending();
+    if (action == AMOTION_EVENT_ACTION_POINTER_UP || action == AMOTION_EVENT_ACTION_CANCEL ||
+        action == AMOTION_EVENT_ACTION_UP) {
+      gesture_active_ = false;
+      return 1;
+    }
     const float x0 = ghost_android_scale_input(AMotionEvent_getX(event, 0)),
                 y0 = ghost_android_scale_input(AMotionEvent_getY(event, 0));
     const float x1 = ghost_android_scale_input(AMotionEvent_getX(event, 1)),
@@ -460,7 +502,8 @@ int32_t GHOST_SystemAndroid::handleMotionEvent(AInputEvent *event)
                                                       int32_t(cy - gesture_prev_y_),
                                                       /* Direct touch is natural scrolling, as
                                                        * macOS reports it. */
-                                                      true));
+                                                      true,
+                                                      2));
     }
     else {
       pushEvent(std::make_unique<GHOST_EventTrackpad>(getMilliSeconds(),
@@ -470,7 +513,8 @@ int32_t GHOST_SystemAndroid::handleMotionEvent(AInputEvent *event)
                                                       int32_t(cy),
                                                       int32_t(dist - gesture_prev_dist_),
                                                       0,
-                                                      false));
+                                                      false,
+                                                      2));
     }
     gesture_prev_x_ = cx;
     gesture_prev_y_ = cy;
@@ -496,14 +540,28 @@ int32_t GHOST_SystemAndroid::handleMotionEvent(AInputEvent *event)
     hover_exit_pending_ = true;
     hover_exit_time_ = getMilliSeconds();
   }
+  const int32_t prev_x = cursor_x_, prev_y = cursor_y_;
   cursor_x_ = x;
   cursor_y_ = y;
 
   touch_tablet_ = tablet;
+  const bool finger = tool_type == AMOTION_EVENT_TOOL_TYPE_FINGER;
+  if (action == AMOTION_EVENT_ACTION_DOWN) {
+    touch_finger_ = finger;
+    touch_drag_ = false;
+    touch_tap_ = false;
+    touch_double_tap_ = false;
+  }
+  const bool starts_drag = finger && action == AMOTION_EVENT_ACTION_MOVE && touch_pending_ &&
+                           (abs(x - touch_down_x_) > TOUCH_SLOP_PX ||
+                            abs(y - touch_down_y_) > TOUCH_SLOP_PX);
 
   /* Cursor tracks the tip whether touching or hovering (S Pen proximity). */
-  pushEvent(std::make_unique<GHOST_EventCursor>(
-      getMilliSeconds(), GHOST_kEventCursorMove, window_, x, y, tablet));
+  if (!starts_drag && !(finger && touch_drag_ && action == AMOTION_EVENT_ACTION_MOVE)) {
+    pushEvent(std::make_unique<GHOST_EventCursor>(getMilliSeconds(),
+        GHOST_kEventCursorMove, window_, x, y, tablet, finger && touch_drag_,
+        touch_down_x_, touch_down_y_, finger));
+  }
 
   /* S Pen side button: independent right-click, in hover or contact. */
   const bool side = (AMotionEvent_getButtonState(event) &
@@ -540,39 +598,54 @@ int32_t GHOST_SystemAndroid::handleMotionEvent(AInputEvent *event)
       return 1;
 
     case AMOTION_EVENT_ACTION_MOVE:
-      /* Moving past the slop means a drag, which is always the left button. */
       if (touch_pending_ && (abs(x - touch_down_x_) > TOUCH_SLOP_PX ||
-                             abs(y - touch_down_y_) > TOUCH_SLOP_PX))
-      {
+                             abs(y - touch_down_y_) > TOUCH_SLOP_PX)) {
         touch_pending_ = false;
-        /* Press where the finger landed, not where it has already travelled to. The
-         * press position is what Blender measures its own drag threshold from and what
-         * decides which widget was pressed, so reporting the current point would both
-         * start the drag over and aim it at whatever has since slid under the finger.
-         * The cursor is put back afterwards, so the press is bracketed by the move it
-         * belongs to. */
+        touch_last_tap_valid_ = false;
+        touch_drag_ = finger;
         pushEvent(std::make_unique<GHOST_EventCursor>(getMilliSeconds(),
-                                                      GHOST_kEventCursorMove,
-                                                      window_,
-                                                      touch_down_x_,
-                                                      touch_down_y_,
-                                                      tablet));
+            GHOST_kEventCursorMove, window_, touch_down_x_, touch_down_y_, tablet,
+            false, 0, 0, finger));
         touchSendButton(GHOST_kButtonMaskLeft, GHOST_kEventButtonDown);
-        pushEvent(std::make_unique<GHOST_EventCursor>(
-            getMilliSeconds(), GHOST_kEventCursorMove, window_, x, y, tablet));
+      }
+      if (finger && touch_drag_) {
+        pushEvent(std::make_unique<GHOST_EventCursor>(getMilliSeconds(),
+            GHOST_kEventCursorMove, window_, x, y, tablet, true,
+            touch_down_x_, touch_down_y_, true));
+        const int32_t dx = x - (starts_drag ? touch_down_x_ : prev_x);
+        const int32_t dy = y - (starts_drag ? touch_down_y_ : prev_y);
+        if (dx || dy) {
+          pushEvent(std::make_unique<GHOST_EventTrackpad>(getMilliSeconds(), window_,
+              GHOST_kTrackpadEventScroll, touch_down_x_, touch_down_y_, dx, dy, true, 1));
+        }
       }
       return 1;
 
     case AMOTION_EVENT_ACTION_UP:
-    case AMOTION_EVENT_ACTION_CANCEL:
-      /* Released before the long-press elapsed: a plain tap, press and release. */
       if (touch_pending_) {
         touch_pending_ = false;
+        const uint64_t now = getMilliSeconds();
+        touch_tap_ = finger;
+        touch_double_tap_ = finger && touch_last_tap_valid_ &&
+            now - touch_last_tap_time_ <= TOUCH_DOUBLE_TAP_MS &&
+            std::hypot(float(x - touch_last_tap_x_), float(y - touch_last_tap_y_)) <=
+                TOUCH_DOUBLE_TAP_SLOP_PX;
+        touch_last_tap_valid_ = finger && !touch_double_tap_;
+        touch_last_tap_time_ = now;
+        touch_last_tap_x_ = x;
+        touch_last_tap_y_ = y;
         touchSendButton(GHOST_kButtonMaskLeft, GHOST_kEventButtonDown);
       }
       if (touch_button_down_) {
         touchSendButton(touch_button_, GHOST_kEventButtonUp);
       }
+      touch_drag_ = touch_tap_ = touch_double_tap_ = false;
+      return 1;
+
+    case AMOTION_EVENT_ACTION_CANCEL:
+      touchCancelPending();
+      touch_drag_ = touch_tap_ = touch_double_tap_ = false;
+      touch_last_tap_valid_ = false;
       return 1;
 
     default:
@@ -587,7 +660,9 @@ void GHOST_SystemAndroid::touchSendButton(GHOST_TButton mask, GHOST_TEventType t
   touch_button_ = mask;
   touch_button_down_ = down;
   pushEvent(std::make_unique<GHOST_EventButton>(
-      getMilliSeconds(), type, window_, mask, touch_tablet_));
+      getMilliSeconds(), type, window_, mask, touch_tablet_, touch_finger_,
+      touch_drag_ && mask == GHOST_kButtonMaskLeft, touch_down_x_, touch_down_y_,
+      touch_tap_, touch_double_tap_));
 }
 
 void GHOST_SystemAndroid::touchSendShift(bool down)
@@ -657,6 +732,7 @@ void GHOST_SystemAndroid::touchLongPressCheck()
     return;
   }
   /* Held in place long enough: emit a right-click instead. */
+  touch_last_tap_valid_ = false;
   touch_pending_ = false;
   touchSendButton(GHOST_kButtonMaskRight, GHOST_kEventButtonDown);
 }

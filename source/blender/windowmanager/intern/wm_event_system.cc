@@ -6429,6 +6429,11 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
   }
 #endif
 
+#ifdef __ANDROID__
+  const bool mobile_touch = !(U.tablet_flag & USER_TABLET_ANDROID_LEGACY_TOUCH);
+#else
+  constexpr bool mobile_touch = true;
+#endif
   switch (type) {
     case GHOST_kEventCursorHoverClear:
       /* Keep the cursor position used by popups opened by the preceding touch release. */
@@ -6440,10 +6445,10 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
     case GHOST_kEventCursorMove: {
       const GHOST_TEventCursorData *cd = static_cast<const GHOST_TEventCursorData *>(customdata);
 
-      if (cd->is_touch) {
+      if (mobile_touch && cd->is_touch) {
         event.flag |= WM_EVENT_TOUCH;
       }
-      if (cd->is_touch_drag) {
+      if (mobile_touch && cd->is_touch_drag) {
         using TouchDragMode = bke::WindowRuntime::TouchDragMode;
         const TouchDragMode mode = win->runtime->touch_drag_active ?
                                        win->runtime->touch_drag_mode :
@@ -6505,12 +6510,16 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
       const GHOST_TEventTrackpadData *pd = static_cast<const GHOST_TEventTrackpadData *>(
           customdata);
 
+      if (!mobile_touch && pd->numFingers == 1) {
+        break;
+      }
+      const uint8_t fingers = mobile_touch ? pd->numFingers : 0;
       const bool is_one_finger_touch_pan = pd->subtype == GHOST_kTrackpadEventScroll &&
-                                           pd->numFingers == 1;
+                                           fingers == 1;
       using TouchDragMode = bke::WindowRuntime::TouchDragMode;
       /* Without a paired mouse drag, the remaining finger after a pinch keeps navigating. */
       TouchDragMode mode = TouchDragMode::Default;
-      if (pd->numFingers != 0) {
+      if (fingers != 0) {
         event.flag |= WM_EVENT_TOUCH;
         mode = is_one_finger_touch_pan && win->runtime->touch_drag_active ?
                    win->runtime->touch_drag_mode :
@@ -6527,7 +6536,7 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
         break;
       }
       if (ELEM(pd->subtype, GHOST_kTrackpadEventMagnify, GHOST_kTrackpadEventRotate) &&
-          pd->numFingers == 2 && !ELEM(mode, TouchDragMode::Navigate2D, TouchDragMode::Navigate3D))
+          fingers == 2 && !ELEM(mode, TouchDragMode::Navigate2D, TouchDragMode::Navigate3D))
       {
         break;
       }
@@ -6576,13 +6585,13 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
       if (pd->isDirectionInverted) {
         event.flag |= WM_EVENT_SCROLL_INVERT;
       }
-      if (pd->numFingers == 1) {
+      if (fingers == 1) {
         event.flag |= WM_EVENT_TOUCH_ONE_FINGER;
         if (ELEM(mode, TouchDragMode::Navigate2D, TouchDragMode::Navigate3D)) {
           event.flag |= WM_EVENT_TOUCH_NAVIGATION;
         }
       }
-      else if (pd->numFingers == 2) {
+      else if (fingers == 2) {
         event.flag |= WM_EVENT_TOUCH_TWO_FINGERS;
       }
 
@@ -6626,10 +6635,32 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
     case GHOST_kEventButtonUp: {
       const GHOST_TEventButtonData *bd = static_cast<const GHOST_TEventButtonData *>(customdata);
 
-      if (bd->is_touch) {
+#ifdef __ANDROID__
+      /* Only empty 3D viewport taps need confirmation. UI, popup and modal
+       * interactions keep their ordinary single-tap behavior. */
+      if (mobile_touch && bd->is_touch_tap && !bd->is_touch_double_tap &&
+          bd->button == GHOST_kButtonMaskLeft &&
+          !(U.tablet_flag & USER_TABLET_TOUCH_DRAWING) &&
+          win->runtime->modalhandlers.first() == nullptr &&
+          wm_touch_drag_start_mode(win, bd->touch_start_x, bd->touch_start_y, true) ==
+              bke::WindowRuntime::TouchDragMode::Navigate3D)
+      {
+        const bScreen *screen = WM_window_get_active_screen(win);
+        int xy[2] = {bd->touch_start_x, bd->touch_start_y};
+        wm_cursor_position_from_ghost_screen_coords(win, &xy[0], &xy[1]);
+        ScrArea *area = BKE_screen_find_area_xy(screen, SPACE_TYPE_ANY, xy);
+        ARegion *region = area ? ED_area_find_region_xy_visual(area, RGN_TYPE_ANY, xy) : nullptr;
+        wmEvent test_event = {};
+        copy_v2_v2_int(test_event.xy, xy);
+        if (region && !ui::but_find_mouse_over(region, &test_event)) {
+          break;
+        }
+      }
+#endif
+      if (mobile_touch && bd->is_touch) {
         event.flag |= WM_EVENT_TOUCH;
       }
-      if (bd->is_touch_drag) {
+      if (mobile_touch && bd->is_touch_drag) {
         event.flag |= WM_EVENT_TOUCH_ONE_FINGER;
         if (type == GHOST_kEventButtonDown) {
           win->runtime->touch_drag_mode = wm_touch_drag_start_mode(

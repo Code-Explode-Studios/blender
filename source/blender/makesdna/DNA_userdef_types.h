@@ -235,6 +235,8 @@ enum eUserPref_Tablet_Flags : int {
   USER_TABLET_SHOW_DEBUG_VALUES = (1 << 0),
   /** Let touch input use drawing and brush tools, for devices without an active pen. */
   USER_TABLET_TOUCH_DRAWING = (1 << 1),
+  USER_TABLET_ANDROID_LEGACY_TOUCH = (1 << 2),
+  USER_TABLET_ANDROID_TOUCH_CURSOR = (1 << 3),
 };
 ENUM_OPERATORS(eUserPref_Tablet_Flags)
 

@@ -159,6 +159,14 @@ class GHOST_SystemAndroid : public GHOST_System {
   uint64_t hover_exit_time_;
   uint64_t touch_down_time_;
   int32_t touch_down_x_, touch_down_y_;
+  bool touch_finger_ = false;
+  bool touch_drag_ = false;
+  bool touch_tap_ = false;
+  bool touch_double_tap_ = false;
+  bool touch_ignore_remaining_ = false;
+  bool touch_last_tap_valid_ = false;
+  uint64_t touch_last_tap_time_ = 0;
+  int32_t touch_last_tap_x_ = 0, touch_last_tap_y_ = 0;
 
   /* The Java IME callbacks run on the Android UI thread, while the event queue
    * is only safe to touch from Blender's thread, so they are queued and drained

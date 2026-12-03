@@ -2169,6 +2169,10 @@ class USERPREF_PT_input_tablet(InputPanel, CenterAlignMixIn, Panel):
         col.prop(inputs, "pressure_threshold_max")
         col.prop(inputs, "pressure_softness")
         col.prop(inputs, "use_touch_drawing")
+        import sys
+        if hasattr(sys, "getandroidapilevel"):
+            col.prop(inputs, "use_android_mobile_touch")
+            col.prop(inputs, "show_android_touch_cursor")
         use_debug = prefs.experimental.use_paint_debug and prefs.view.show_developer_ui
 
         if use_debug:

@@ -689,6 +689,9 @@ struct GHOST_TEventButtonData {
   /** Screen-space origin used to decide which editor owns the touch gesture. */
   int32_t touch_start_x;
   int32_t touch_start_y;
+  /** Completed finger tap and its double-tap classification (Android). */
+  bool is_touch_tap = false;
+  bool is_touch_double_tap = false;
 };
 
 enum GHOST_TEventWheelAxis {

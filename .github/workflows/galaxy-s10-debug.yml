@@ -190,6 +190,14 @@ jobs:
           if ! gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$GH_REPO" --target "$GITHUB_SHA" --title "Galaxy S10 diagnostic APK" --notes "Rolling experimental ARM64 Lite diagnostic build. Source: galaxy-s10-compatibility." --prerelease
           fi
+          # Keep the device-confirmed working APK available independently of rolling test builds.
+          if ! gh release view s10-working-baseline --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release view "$tag" --repo "$GH_REPO" --json body --jq .body | grep -F 'Source commit: 54cbffa48d2cf76cb2dc069098395fe8e2d88a15.'
+            mkdir -p "$RUNNER_TEMP/working-baseline"
+            gh release download "$tag" --repo "$GH_REPO" --pattern blender-s10-debug.apk --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/working-baseline"
+            (cd "$RUNNER_TEMP/working-baseline" && sha256sum -c SHA256SUMS.txt)
+            gh release create s10-working-baseline "$RUNNER_TEMP/working-baseline/blender-s10-debug.apk" "$RUNNER_TEMP/working-baseline/SHA256SUMS.txt" --repo "$GH_REPO" --target 54cbffa48d2cf76cb2dc069098395fe8e2d88a15 --title "Galaxy S10 working baseline" --notes "Device-confirmed startup on Galaxy S10, before mobile touch changes." --prerelease
+          fi
           gh release upload "$tag" Build/blender-s10-debug.apk Build/SHA256SUMS.txt --clobber --repo "$GH_REPO"
           gh release edit "$tag" --repo "$GH_REPO" --notes "Rolling experimental ARM64 Lite diagnostic build. Source commit: $GITHUB_SHA. Native source commit: $NATIVE_COMMIT. Build mode: $BUILD_KIND. Build run: $GITHUB_RUN_ID. Back up existing Blender data before replacing a differently signed APK."
           gh release view "$tag" --repo "$GH_REPO" --json assets,url

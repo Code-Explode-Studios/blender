@@ -33,9 +33,12 @@ class GHOST_EventButton : public GHOST_Event {
                     bool is_touch = false,
                     bool is_touch_drag = false,
                     int32_t touch_start_x = 0,
-                    int32_t touch_start_y = 0)
+                    int32_t touch_start_y = 0,
+                    bool is_touch_tap = false,
+                    bool is_touch_double_tap = false)
       : GHOST_Event(time, type, window),
-        button_event_data_({button, tablet, is_touch, is_touch_drag, touch_start_x, touch_start_y})
+        button_event_data_({button, tablet, is_touch, is_touch_drag, touch_start_x, touch_start_y,
+                            is_touch_tap, is_touch_double_tap})
   {
     data_ = &button_event_data_;
   }
