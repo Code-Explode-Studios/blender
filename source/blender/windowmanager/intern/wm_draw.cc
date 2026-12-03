@@ -207,10 +207,18 @@ static bool wm_software_cursor_needed()
   return g_software_cursor.enabled;
 }
 
+#ifdef __ANDROID__
+extern "C" bool GHOST_android_virtual_mouse_enabled();
+#endif
 static bool wm_software_cursor_needed_for_window(const wmWindow *win, GrabState *grab_state)
 {
   BLI_assert(wm_software_cursor_needed());
-
+#ifdef __ANDROID__
+  if (GHOST_android_virtual_mouse_enabled()) {
+    grab_state->wrap_axis = GHOST_kAxisNone;
+    return true;
+  }
+#endif
   GHOST_IWindow *ghost_window = static_cast<GHOST_IWindow *>(win->runtime->ghostwin);
   if (ghost_window->getCursorVisibility()) {
     /* NOTE: The value in `win->grabcursor` can't be used as it
@@ -234,9 +242,12 @@ static bool wm_software_cursor_needed_for_window(const wmWindow *win, GrabState 
 
 static bool wm_software_cursor_motion_test(const wmWindow *win)
 {
+  int xy[2] = {UNPACK2(win->runtime->eventstate->xy)};
+#ifdef __ANDROID__
+  if (GHOST_android_virtual_mouse_enabled()) wm_cursor_position_get(win, &xy[0], &xy[1]);
+#endif
   return (g_software_cursor.winid != win->winid) ||
-         (g_software_cursor.xy[0] != win->runtime->eventstate->xy[0]) ||
-         (g_software_cursor.xy[1] != win->runtime->eventstate->xy[1]);
+         (g_software_cursor.xy[0] != xy[0]) || (g_software_cursor.xy[1] != xy[1]);
 }
 
 static void wm_software_cursor_motion_update(const wmWindow *win)
@@ -245,6 +256,11 @@ static void wm_software_cursor_motion_update(const wmWindow *win)
   g_software_cursor.winid = win->winid;
   g_software_cursor.xy[0] = win->runtime->eventstate->xy[0];
   g_software_cursor.xy[1] = win->runtime->eventstate->xy[1];
+#ifdef __ANDROID__
+  if (GHOST_android_virtual_mouse_enabled()) {
+    wm_cursor_position_get(win, &g_software_cursor.xy[0], &g_software_cursor.xy[1]);
+  }
+#endif
 }
 
 static void wm_software_cursor_motion_clear()
@@ -383,7 +399,29 @@ static void wm_software_cursor_draw_crosshair(const float system_scale, const in
 static void wm_software_cursor_draw(wmWindow *win, const GrabState *grab_state)
 {
   int event_xy[2] = {UNPACK2(win->runtime->eventstate->xy)};
-
+#ifdef __ANDROID__
+  if (GHOST_android_virtual_mouse_enabled()) {
+    wm_cursor_position_get(win, &event_xy[0], &event_xy[1]);
+    const float x = float(event_xy[0]), y = float(event_xy[1]);
+    const float size = 36.0f * max_ff(WM_window_dpi_get_scale(win), 1.0f);
+    const uint pos = GPU_vertformat_attr_add(immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
+    immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
+    immUniformColor4f(0, 0, 0, 1);
+    immBegin(GPU_PRIM_TRIS, 3);
+    immVertex2f(pos, x, y);
+    immVertex2f(pos, x + size * 0.73f, y - size * 0.66f);
+    immVertex2f(pos, x + size * 0.12f, y - size);
+    immEnd();
+    immUniformColor4f(1, 1, 1, 1);
+    immBegin(GPU_PRIM_TRIS, 3);
+    immVertex2f(pos, x + size * 0.07f, y - size * 0.12f);
+    immVertex2f(pos, x + size * 0.60f, y - size * 0.65f);
+    immVertex2f(pos, x + size * 0.18f, y - size * 0.84f);
+    immEnd();
+    immUnbindProgram();
+    return;
+  }
+#endif
   if (grab_state->wrap_axis & GHOST_kAxisX) {
     const int min = grab_state->bounds.l_;
     const int max = grab_state->bounds.r_;
@@ -1174,8 +1212,9 @@ static void wm_draw_window_onscreen(bContext *C, wmWindow *win, int view)
 /* We draw on all pixels of the windows so we don't need to clear them before.
  * Actually this is only a problem when resizing the window.
  * If it becomes a problem we should clear only when window size changes. */
-#if 0
-  GPU_clear_color(0, 0, 0, 0);
+#ifdef __ANDROID__
+  /* Clear pixels left uncovered by the editor layout during rotation. */
+  GPU_clear_color(0.055f, 0.055f, 0.055f, 1.0f);
 #endif
 
   /* Blit non-overlapping area regions. */

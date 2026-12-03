@@ -70,6 +70,46 @@ public class BlenderActivity extends NativeActivity {
 
   private String logPath = null;
   private ParcelFileDescriptor diagnosticFd;
+  private static final String DIAGNOSTICS_PREFS = "blender_diagnostics";
+  private static final String DIAGNOSTICS_FIRST = "first_launch_recorded";
+  private static final String DIAGNOSTICS_ENABLED = "enabled";
+  private boolean diagnosticsThisLaunch = false;
+
+  private void prepareDiagnostics() {
+    android.content.SharedPreferences prefs = getSharedPreferences(DIAGNOSTICS_PREFS, MODE_PRIVATE);
+    boolean first = !prefs.getBoolean(DIAGNOSTICS_FIRST, false);
+    diagnosticsThisLaunch = first || prefs.getBoolean(DIAGNOSTICS_ENABLED, false);
+    try {
+      Os.setenv("BLENDER_ANDROID_DIAGNOSTICS", diagnosticsThisLaunch ? "1" : "0", true);
+      Os.unsetenv("BLENDER_ANDROID_DIAGNOSTIC_FD");
+    }
+    catch (Exception ex) {
+      Log.w(TAG, "Could not configure native diagnostics", ex);
+    }
+    if (diagnosticsThisLaunch) {
+      openStartupDiagnostic();
+      if (first && diagnosticFd != null) prefs.edit().putBoolean(DIAGNOSTICS_FIRST, true).commit();
+    }
+  }
+
+  public void showDiagnosticsSettings() {
+    runOnUiThread(() -> {
+      if (isFinishing() || isDestroyed()) return;
+      android.content.SharedPreferences prefs = getSharedPreferences(DIAGNOSTICS_PREFS, MODE_PRIVATE);
+      final boolean[] enabled = {prefs.getBoolean(DIAGNOSTICS_ENABLED, false)};
+      new android.app.AlertDialog.Builder(this)
+          .setTitle("Diagnostic logging")
+          .setMultiChoiceItems(new String[]{"Save diagnostic logs on future launches"}, enabled,
+              (dialog, which, checked) -> enabled[0] = checked)
+          .setPositiveButton("Save", (dialog, which) -> {
+            boolean saved = prefs.edit().putBoolean(DIAGNOSTICS_ENABLED, enabled[0]).commit();
+            Toast.makeText(this, saved ? "Restart Blender to apply logging changes" :
+                "Could not save logging preference", Toast.LENGTH_LONG).show();
+          })
+          .setNegativeButton("Cancel", null)
+          .show();
+    });
+  }
 
   /* The MediaStore Downloads collection allows apps to create their own files
    * without broad storage permission. Keep the descriptor alive for native
@@ -176,11 +216,11 @@ public class BlenderActivity extends NativeActivity {
 
   @Override
   protected void onCreate(Bundle state) {
-    openStartupDiagnostic();
+    prepareDiagnostics();
     startupDiagnostic("onCreate: " + Build.MANUFACTURER + " " + Build.MODEL +
         " Android=" + Build.VERSION.RELEASE + " API=" + Build.VERSION.SDK_INT +
         " SoC=" + Build.SOC_MODEL + " ABI=" + java.util.Arrays.toString(Build.SUPPORTED_ABIS));
-    reportPreviousExit();
+    if (diagnosticsThisLaunch) reportPreviousExit();
     try {
       startupDiagnostic("diagnostic revision 2; loading libc++_shared.so");
       System.loadLibrary("c++_shared");
@@ -194,22 +234,22 @@ public class BlenderActivity extends NativeActivity {
       startupDiagnostic("Python setup returned");
     /* Before super.onCreate: that is what starts the native activity, and the
      * log is opened as the first thing it does. */
-    if (diagnosticFd == null) {
+    if (diagnosticsThisLaunch && diagnosticFd == null) {
       chooseLogPath();
+      if (logPath != null) getSharedPreferences(DIAGNOSTICS_PREFS, MODE_PRIVATE).edit()
+          .putBoolean(DIAGNOSTICS_FIRST, true).commit();
     }
-    else {
-      File output = Environment.isExternalStorageManager() ?
-          Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) :
-          getExternalFilesDir(null);
-      if (output != null) publishOutputDir(output);
-    }
+    File output = Environment.isExternalStorageManager() ?
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) :
+        getExternalFilesDir(null);
+    if (output != null) publishOutputDir(output);
     publishHardwareNames();
     /* Also before super.onCreate: the native side reads it while building argv. */
     publishLaunchFile(getIntent());
     startupDiagnostic("calling NativeActivity.onCreate");
     super.onCreate(state);
     startupDiagnostic("NativeActivity.onCreate returned");
-    announceLogPath();
+    if (diagnosticsThisLaunch) announceLogPath();
     /* Default to landscape; only a previously confirmed setting overrides it. */
     applyOrientation(readSavedOrientation());
     enterImmersive();

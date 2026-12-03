@@ -72,6 +72,8 @@ class GHOST_SystemAndroid : public GHOST_System {
 
   /* Translate a native input event into GHOST events. Return 1 if handled. */
   int32_t handleInputEvent(AInputEvent *event);
+  bool virtualMouseEnabled() const { return virtual_mouse_enabled_; }
+  void toggleVirtualMouse();
 
   /* Soft-keyboard input forwarded from the Java InputConnection bridge. */
   void handleTextInput(const char *utf8_string);
@@ -97,6 +99,21 @@ class GHOST_SystemAndroid : public GHOST_System {
 
   int32_t handleKeyEvent(AInputEvent *event);
   int32_t handleMotionEvent(AInputEvent *event);
+  int32_t handleVirtualMouseEvent(AInputEvent *event);
+  void virtualMouseMove(float dx, float dy);
+  void virtualMouseButton(GHOST_TButton button, bool down);
+  void virtualMouseReset();
+  void virtualMouseHoldCheck();
+  bool virtual_mouse_enabled_ = false;
+  bool virtual_mouse_contact_ = false;
+  bool virtual_mouse_moved_ = false;
+  bool virtual_mouse_dragging_ = false;
+  bool virtual_mouse_two_fingers_ = false;
+  bool virtual_mouse_ignore_ = false;
+  float virtual_mouse_last_x_ = 0, virtual_mouse_last_y_ = 0;
+  float virtual_mouse_fraction_x_ = 0, virtual_mouse_fraction_y_ = 0;
+  float virtual_mouse_travel_ = 0;
+  uint64_t virtual_mouse_down_time_ = 0;
 
   android_app *app_;
   GHOST_WindowAndroid *window_;

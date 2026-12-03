@@ -71,6 +71,9 @@ class USERPREF_PT_navigation_bar(Panel):
 
         prefs = context.preferences
 
+        import sys
+        if hasattr(sys, "getandroidapilevel") and context.screen.show_fullscreen:
+            layout.operator("screen.back_to_previous", text="Back", icon='SCREEN_BACK')
         layout.prop(view, "search_filter", icon='VIEWZOOM', text="")
         layout.separator(factor=0.1)
 
@@ -2174,6 +2177,8 @@ class USERPREF_PT_input_tablet(InputPanel, CenterAlignMixIn, Panel):
             col.prop(inputs, "use_android_mobile_touch")
             col.prop(inputs, "show_android_touch_cursor")
             col.operator("wm.android_orientation_settings", text="Screen Orientation…")
+            col.operator("wm.android_virtual_mouse", text="Toggle Virtual Mouse")
+            col.operator("wm.android_diagnostics_settings", text="Diagnostic Logging…")
         use_debug = prefs.experimental.use_paint_debug and prefs.view.show_developer_ui
 
         if use_debug:

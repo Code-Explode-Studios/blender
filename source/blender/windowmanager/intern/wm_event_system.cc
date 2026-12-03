@@ -6705,7 +6705,7 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
        * border is moved onto it. A stylus is left alone: it is already precise, and moving its
        * press would take clicks it aimed at the editor. */
       if ((type == GHOST_kEventButtonDown) && (bd->button == GHOST_kButtonMaskLeft) &&
-          (event.tablet.active == EVT_TABLET_NONE))
+          bd->is_touch && (event.tablet.active == EVT_TABLET_NONE))
       {
         ED_screen_edge_snap_for_touch(win, event.xy);
       }

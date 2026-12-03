@@ -2506,6 +2506,40 @@ static void WM_OT_window_new_main(wmOperatorType *ot)
  * headers. */
 extern "C" bool GHOST_android_open_url(const char *url);
 extern "C" bool GHOST_android_show_orientation_settings();
+extern "C" bool GHOST_android_show_diagnostics_settings();
+extern "C" bool GHOST_android_toggle_virtual_mouse();
+
+static wmOperatorStatus wm_android_virtual_mouse_exec(bContext * /*C*/, wmOperator * /*op*/)
+{
+  return GHOST_android_toggle_virtual_mouse() ? OPERATOR_FINISHED : OPERATOR_CANCELLED;
+}
+
+static void WM_OT_android_virtual_mouse(wmOperatorType *ot)
+{
+  ot->name = "Toggle Virtual Mouse";
+  ot->idname = "WM_OT_android_virtual_mouse";
+  ot->description = "Drag to move pointer; tap to click, hold to drag, three fingers to exit";
+  ot->exec = wm_android_virtual_mouse_exec;
+  ot->flag = OPTYPE_INTERNAL;
+}
+
+static wmOperatorStatus wm_android_diagnostics_settings_exec(bContext * /*C*/, wmOperator *op)
+{
+  if (!GHOST_android_show_diagnostics_settings()) {
+    BKE_report(op->reports, RPT_ERROR, "Could not open diagnostic settings");
+    return OPERATOR_CANCELLED;
+  }
+  return OPERATOR_FINISHED;
+}
+
+static void WM_OT_android_diagnostics_settings(wmOperatorType *ot)
+{
+  ot->name = "Diagnostic Logging";
+  ot->idname = "WM_OT_android_diagnostics_settings";
+  ot->description = "Enable or disable diagnostic files from the next launch";
+  ot->exec = wm_android_diagnostics_settings_exec;
+  ot->flag = OPTYPE_INTERNAL;
+}
 
 static wmOperatorStatus wm_android_orientation_settings_exec(bContext * /*C*/, wmOperator *op)
 {
@@ -4458,6 +4492,8 @@ void wm_operatortypes_register()
 #ifdef __ANDROID__
   WM_operatortype_append(WM_OT_platform_url_open);
   WM_operatortype_append(WM_OT_android_orientation_settings);
+  WM_operatortype_append(WM_OT_android_virtual_mouse);
+  WM_operatortype_append(WM_OT_android_diagnostics_settings);
 #endif
   WM_operatortype_append(WM_OT_quit_blender);
   WM_operatortype_append(WM_OT_open_mainfile);

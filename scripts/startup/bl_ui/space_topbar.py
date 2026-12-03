@@ -28,13 +28,17 @@ class TOPBAR_HT_upper_bar(Header):
         window = context.window
         screen = context.screen
 
-        TOPBAR_MT_editor_menus.draw_collapsible(context, layout)
-
+        import sys
+        mobile_fullscreen = hasattr(sys, "getandroidapilevel") and screen.show_fullscreen
+        if mobile_fullscreen:
+            layout.operator("screen.back_to_previous", icon='SCREEN_BACK', text="Back")
+        else:
+            TOPBAR_MT_editor_menus.draw_collapsible(context, layout)
         layout.separator(type='LINE')
 
         if not screen.show_fullscreen:
             layout.template_ID_tabs(window, "workspace", new="workspace.add", menu="TOPBAR_MT_workspace_menu")
-        else:
+        elif not mobile_fullscreen:
             layout.operator("screen.back_to_previous", icon='SCREEN_BACK', text="Back to Previous")
 
     def draw_right(self, context):

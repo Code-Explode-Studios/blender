@@ -79,8 +79,14 @@ static bool ghost_android_try_log(const std::string &dir, const char *what)
 /* Shared storage first, so the file can be reached with a file manager without
  * adb. Each candidate is less convenient and more likely to be writable than
  * the last, ending at app storage, which always is. */
+static bool ghost_android_diagnostics_enabled()
+{
+  const char *value = getenv("BLENDER_ANDROID_DIAGNOSTICS");
+  return value && strcmp(value, "1") == 0;
+}
 static void ghost_android_open_log(struct android_app *app)
 {
+  if (!ghost_android_diagnostics_enabled()) return;
   /* Java opens a MediaStore Downloads file before dlopen. Duplicate the
    * process-local descriptor so it survives activity-side cleanup. */
   if (const char *value = getenv("BLENDER_ANDROID_DIAGNOSTIC_FD")) {
@@ -249,8 +255,10 @@ static void on_app_cmd(android_app *app, int32_t cmd)
         /* Every category, because the log file is the only diagnostic channel a
          * user without adb has, and a second attempt to reproduce a startup
          * failure costs a round trip through that user. */
-        argv.push_back("--log");
-        argv.push_back("*");
+        if (ghost_android_diagnostics_enabled()) {
+          argv.push_back("--log");
+          argv.push_back("*");
+        }
         /* A .blend the system asked us to open, resolved by BlenderActivity before the
          * native thread started. As an argument it loads instead of the startup file.
          * Copied, since argv borrows the pointer and unsetenv below would free it. */

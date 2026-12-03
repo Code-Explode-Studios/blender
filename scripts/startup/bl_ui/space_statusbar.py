@@ -13,6 +13,9 @@ class STATUSBAR_HT_header(Header):
 
         # Touch: the on-screen keyboard lives at the far left of the status bar, which is always
         # on screen and within thumb reach whatever workspace is open.
+        import sys
+        if hasattr(sys, "getandroidapilevel"):
+            layout.operator("wm.android_virtual_mouse", text="MOUSE")
         layout.operator("wm.virtual_keyboard_toggle", text="KEYBOARD", icon='KEY_MENU')
 
         # input status
