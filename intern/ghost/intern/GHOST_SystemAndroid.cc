@@ -18,6 +18,7 @@
 #include "GHOST_EventKey.hh"
 #include "GHOST_EventString.hh"
 #include "GHOST_EventTrackpad.hh"
+#include "GHOST_EventTouch.hh"
 #include "GHOST_EventWheel.hh"
 #include "GHOST_ModifierKeys.hh"
 #include "GHOST_WindowManager.hh"
@@ -235,6 +236,12 @@ void GHOST_SystemAndroid::handleWindowFocus(bool gained)
     return;
   }
   if (!gained) {
+    if (touch_wheel_contact_) {
+      pushEvent(std::make_unique<GHOST_EventTouch>(getMilliSeconds(), window_,
+          GHOST_TEventTouchData{touch_wheel_device_, uint64_t(touch_wheel_id_),
+                                touch_wheel_x_, touch_wheel_y_, GHOST_TTouchPhase::Cancel}));
+    }
+    touch_wheel_contact_ = touch_wheel_sequence_ = false;
     touchEndPan();
     touchCancelPending();
     touch_drag_ = touch_tap_ = touch_double_tap_ = false;
@@ -377,6 +384,62 @@ int32_t GHOST_SystemAndroid::handleMotionEvent(AInputEvent *event)
     return 1;
   }
 
+  /* Preserve the existing modifier-wheel overlay. Raw captured contacts are
+   * consumed by WM before they can become viewport gestures. */
+  if (action == AMOTION_EVENT_ACTION_DOWN && count > 0) {
+    touch_wheel_sequence_ = false;
+    touch_wheel_contact_ = false;
+    if (tool_type == AMOTION_EVENT_TOOL_TYPE_FINGER) {
+      const int32_t x = int32_t(ghost_android_scale_input(AMotionEvent_getX(event, 0)));
+      const int32_t y = int32_t(ghost_android_scale_input(AMotionEvent_getY(event, 0)));
+      if (window_->shouldCaptureTouch(x, y)) {
+        touchCancelPending();
+        touch_last_tap_valid_ = false;
+        touch_wheel_sequence_ = touch_wheel_contact_ = true;
+        touch_wheel_id_ = AMotionEvent_getPointerId(event, 0);
+        touch_wheel_device_ = uint64_t(AInputEvent_getDeviceId(event));
+        touch_wheel_x_ = x;
+        touch_wheel_y_ = y;
+        pushEvent(std::make_unique<GHOST_EventTouch>(getMilliSeconds(), window_,
+            GHOST_TEventTouchData{touch_wheel_device_, uint64_t(touch_wheel_id_), x, y,
+                                  GHOST_TTouchPhase::Down}));
+        return 1;
+      }
+    }
+  }
+  if (touch_wheel_sequence_) {
+    if (touch_wheel_contact_) {
+      const int32_t action_index = (AMotionEvent_getAction(event) &
+          AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+      for (size_t i = 0; i < count; ++i) {
+        if (AMotionEvent_getPointerId(event, i) == touch_wheel_id_) {
+          touch_wheel_x_ = int32_t(ghost_android_scale_input(AMotionEvent_getX(event, i)));
+          touch_wheel_y_ = int32_t(ghost_android_scale_input(AMotionEvent_getY(event, i)));
+          break;
+        }
+      }
+      const bool up = action == AMOTION_EVENT_ACTION_UP ||
+          (action == AMOTION_EVENT_ACTION_POINTER_UP && action_index >= 0 &&
+           size_t(action_index) < count &&
+           AMotionEvent_getPointerId(event, action_index) == touch_wheel_id_);
+      if (up || action == AMOTION_EVENT_ACTION_CANCEL || action == AMOTION_EVENT_ACTION_MOVE) {
+        const auto phase = up ? GHOST_TTouchPhase::Up :
+            action == AMOTION_EVENT_ACTION_CANCEL ? GHOST_TTouchPhase::Cancel :
+            GHOST_TTouchPhase::Motion;
+        pushEvent(std::make_unique<GHOST_EventTouch>(getMilliSeconds(), window_,
+            GHOST_TEventTouchData{touch_wheel_device_, uint64_t(touch_wheel_id_),
+                                  touch_wheel_x_, touch_wheel_y_, phase}));
+        if (phase != GHOST_TTouchPhase::Motion) {
+          touch_wheel_contact_ = false;
+        }
+      }
+    }
+    if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) {
+      touch_wheel_sequence_ = false;
+    }
+    return 1;
+  }
+
   /* Never convert the final finger of a pinch into a new click or drag. */
   if (count == 0) {
     touchEndPan();
@@ -388,7 +451,9 @@ int32_t GHOST_SystemAndroid::handleMotionEvent(AInputEvent *event)
   if (count >= 2) {
     touch_ignore_remaining_ = true;
     touch_last_tap_valid_ = false;
-    touchCancelPending();
+    if (!touch_pan_active_) {
+      touchCancelPending();
+    }
     touch_drag_ = false;
     touch_tap_ = false;
     touch_double_tap_ = false;

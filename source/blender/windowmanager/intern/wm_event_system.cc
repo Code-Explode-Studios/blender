@@ -6285,6 +6285,15 @@ static bke::WindowRuntime::TouchDragMode wm_touch_drag_start_mode(wmWindow *win,
     return TouchDragMode::Default;
   }
   if (area->spacetype == SPACE_VIEW3D) {
+#ifdef __ANDROID__
+    if (allow_widget_dragging) {
+      wmEvent event = {};
+      copy_v2_v2_int(event.xy, xy);
+      if (ui::but_find_mouse_over(region, &event)) {
+        return TouchDragMode::Mouse;
+      }
+    }
+#endif
     /* A one finger drag paints instead of orbiting when touch drawing is on. */
     if ((U.tablet_flag & USER_TABLET_TOUCH_DRAWING) && area->runtime.is_tool_set &&
         wm_tool_draws_with_brush(area->runtime.tool))

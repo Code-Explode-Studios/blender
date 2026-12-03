@@ -160,6 +160,11 @@ class GHOST_SystemAndroid : public GHOST_System {
   uint64_t touch_down_time_;
   int32_t touch_down_x_, touch_down_y_;
   bool touch_finger_ = false;
+  bool touch_wheel_sequence_ = false;
+  bool touch_wheel_contact_ = false;
+  int32_t touch_wheel_id_ = 0;
+  uint64_t touch_wheel_device_ = 0;
+  int32_t touch_wheel_x_ = 0, touch_wheel_y_ = 0;
   bool touch_drag_ = false;
   bool touch_tap_ = false;
   bool touch_double_tap_ = false;

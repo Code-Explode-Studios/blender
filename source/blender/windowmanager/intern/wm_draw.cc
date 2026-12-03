@@ -224,7 +224,7 @@ static bool wm_software_cursor_needed_for_window(const wmWindow *win, GrabState 
     }
 #ifdef __ANDROID__
     if ((U.tablet_flag & USER_TABLET_ANDROID_TOUCH_CURSOR) && win->runtime->cursor_is_touch) {
-      grab_state->wrap_axis = GHOST_TAxisFlag(0);
+      grab_state->wrap_axis = GHOST_kAxisNone;
       return true;
     }
 #endif
