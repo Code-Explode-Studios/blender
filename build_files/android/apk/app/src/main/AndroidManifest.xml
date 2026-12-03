@@ -27,7 +27,7 @@
         android:theme="@style/Theme.Blender">
 
         <!-- BlenderActivity extends NativeActivity; loads libblender.so and
-             bridges soft-keyboard IME text to native. Landscape only.
+             bridges soft-keyboard IME text to native. Supports user-controlled rotation.
 
              singleTask is required, not cosmetic: a second NativeActivity instance
              would start a second android_main and a second Blender in this process.
@@ -36,7 +36,7 @@
             android:name="org.blender.blender.BlenderActivity"
             android:label="Blender"
             android:launchMode="singleTask"
-            android:screenOrientation="sensorLandscape"
+            android:screenOrientation="fullUser"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|density|navigation|uiMode"
             android:exported="true">
             <meta-data android:name="android.app.lib_name" android:value="blender" />

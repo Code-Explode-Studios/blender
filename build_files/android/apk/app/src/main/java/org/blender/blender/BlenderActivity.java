@@ -210,10 +210,9 @@ public class BlenderActivity extends NativeActivity {
     super.onCreate(state);
     startupDiagnostic("NativeActivity.onCreate returned");
     announceLogPath();
-    /* Sensor variant, so the tablet can be picked up from either side. Plain
-     * LANDSCAPE names one direction, which leaves the app upside down after a
-     * 180 degree turn. Portrait stays excluded either way. */
-    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+    /* Respect Android auto-rotate and rotation lock. NativeActivity handles
+     * configuration changes without starting a second Blender instance. */
+    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
     enterImmersive();
     requestAllFilesAccess();
 
