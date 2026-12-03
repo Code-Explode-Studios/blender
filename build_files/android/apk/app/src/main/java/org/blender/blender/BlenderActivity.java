@@ -210,9 +210,8 @@ public class BlenderActivity extends NativeActivity {
     super.onCreate(state);
     startupDiagnostic("NativeActivity.onCreate returned");
     announceLogPath();
-    /* Respect Android auto-rotate and rotation lock. NativeActivity handles
-     * configuration changes without starting a second Blender instance. */
-    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+    /* Default to landscape; only a previously confirmed setting overrides it. */
+    applyOrientation(readSavedOrientation());
     enterImmersive();
     requestAllFilesAccess();
 
@@ -226,8 +225,162 @@ public class BlenderActivity extends NativeActivity {
     }
   }
 
+
+  /* Orientation is an app preference, not the phone's global rotation setting.
+   * Only the explicit Keep & Save action writes the startup preference. */
+  private static final int ORIENTATION_LANDSCAPE = 0;
+  private static final int ORIENTATION_PORTRAIT = 1;
+  private static final int ORIENTATION_AUTO = 2;
+  private static final String[] ORIENTATION_LABELS = {
+      "Landscape (default)", "Portrait", "Auto rotate"
+  };
+  private static final String ORIENTATION_PREFS = "blender_display";
+  private static final String ORIENTATION_KEY = "startup_orientation";
+  private static final long ORIENTATION_TEST_MS = 20000;
+  private final android.os.Handler orientationHandler =
+      new android.os.Handler(android.os.Looper.getMainLooper());
+  private int currentOrientationMode = ORIENTATION_LANDSCAPE;
+  private int previousOrientationMode = ORIENTATION_LANDSCAPE;
+  private int candidateOrientationMode = ORIENTATION_LANDSCAPE;
+  private boolean orientationTesting = false;
+  private long orientationDeadline;
+  private android.app.AlertDialog orientationMenu;
+  private android.app.AlertDialog orientationConfirmation;
+
+  private int readSavedOrientation() {
+    try {
+      int mode = getSharedPreferences(ORIENTATION_PREFS, MODE_PRIVATE)
+          .getInt(ORIENTATION_KEY, ORIENTATION_LANDSCAPE);
+      return mode >= ORIENTATION_LANDSCAPE && mode <= ORIENTATION_AUTO ?
+          mode : ORIENTATION_LANDSCAPE;
+    }
+    catch (RuntimeException ex) {
+      Log.w(TAG, "Invalid orientation preference; using landscape", ex);
+      return ORIENTATION_LANDSCAPE;
+    }
+  }
+
+  private void applyOrientation(int mode) {
+    int requested = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+    if (mode == ORIENTATION_PORTRAIT) {
+      requested = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+    }
+    else if (mode == ORIENTATION_AUTO) {
+      requested = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR;
+    }
+    setRequestedOrientation(requested);
+    currentOrientationMode = mode;
+    startupDiagnostic("orientation: " + ORIENTATION_LABELS[mode]);
+  }
+
+  /** Called by the Android-only Blender Preferences operator on its native thread. */
+  public void showOrientationSettings() {
+    runOnUiThread(() -> {
+      if (isFinishing() || isDestroyed() || orientationTesting || orientationMenu != null) {
+        return;
+      }
+      android.app.AlertDialog menu = new android.app.AlertDialog.Builder(this)
+          .setTitle("Screen orientation")
+          .setSingleChoiceItems(ORIENTATION_LABELS, currentOrientationMode, (dialog, which) -> {
+            dialog.dismiss();
+            beginOrientationTest(which);
+          })
+          .setNegativeButton("Cancel", null)
+          .create();
+      orientationMenu = menu;
+      menu.setOnDismissListener(dialog -> {
+        if (orientationMenu == menu) orientationMenu = null;
+      });
+      menu.show();
+    });
+  }
+
+  private final Runnable orientationTick = new Runnable() {
+    @Override public void run() {
+      if (!orientationTesting || orientationConfirmation == null) return;
+      long remaining = orientationDeadline - android.os.SystemClock.elapsedRealtime();
+      if (remaining <= 0) {
+        finishOrientationTest(false, false);
+        return;
+      }
+      orientationConfirmation.setMessage("Is Blender displaying correctly?\n" +
+          "Reverting in " + ((remaining + 999) / 1000) + " seconds unless confirmed.");
+      orientationHandler.postDelayed(this, Math.min(250, remaining));
+    }
+  };
+
+  private void beginOrientationTest(int mode) {
+    if (orientationTesting || isFinishing() || isDestroyed()) return;
+    previousOrientationMode = currentOrientationMode;
+    candidateOrientationMode = mode;
+    orientationTesting = true;
+    orientationDeadline = android.os.SystemClock.elapsedRealtime() + ORIENTATION_TEST_MS;
+    android.app.AlertDialog confirmation = new android.app.AlertDialog.Builder(this)
+        .setTitle("Keep this orientation?")
+        .setMessage("Testing " + ORIENTATION_LABELS[mode] + "…")
+        .setPositiveButton("Keep & save", (dialog, which) -> finishOrientationTest(true, true))
+        .setNeutralButton("Session only", (dialog, which) -> finishOrientationTest(true, false))
+        .setNegativeButton("Revert", (dialog, which) -> finishOrientationTest(false, false))
+        .create();
+    orientationConfirmation = confirmation;
+    confirmation.setOnCancelListener(dialog -> finishOrientationTest(false, false));
+    confirmation.setOnDismissListener(dialog -> {
+      if (orientationTesting && orientationConfirmation == confirmation) {
+        finishOrientationTest(false, false);
+      }
+    });
+    try {
+      confirmation.show();
+      if (confirmation.getWindow() != null) {
+        confirmation.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+      }
+      applyOrientation(mode);
+      orientationHandler.post(orientationTick);
+    }
+    catch (RuntimeException ex) {
+      Log.w(TAG, "Orientation test failed", ex);
+      finishOrientationTest(false, false);
+    }
+  }
+
+  private void finishOrientationTest(boolean keep, boolean save) {
+    if (!orientationTesting) return;
+    orientationTesting = false;
+    orientationHandler.removeCallbacks(orientationTick);
+    android.app.AlertDialog dialog = orientationConfirmation;
+    orientationConfirmation = null;
+    if (keep && android.os.SystemClock.elapsedRealtime() >= orientationDeadline) keep = false;
+    if (!keep) {
+      applyOrientation(previousOrientationMode);
+    }
+    else if (save) {
+      boolean saved = false;
+      try {
+        saved = getSharedPreferences(ORIENTATION_PREFS, MODE_PRIVATE).edit()
+            .putInt(ORIENTATION_KEY, candidateOrientationMode).commit();
+      }
+      catch (RuntimeException ex) {
+        Log.w(TAG, "Could not save orientation preference", ex);
+      }
+      Toast.makeText(this, saved ? "Startup orientation saved" :
+          "Could not save; orientation kept for this session", Toast.LENGTH_SHORT).show();
+    }
+    if (dialog != null) dialog.dismiss();
+  }
+
+  @Override
+  protected void onStop() {
+    /* Leaving the app during a preview must never commit it. */
+    if (orientationTesting) finishOrientationTest(false, false);
+    super.onStop();
+  }
+
   @Override
   protected void onDestroy() {
+    orientationHandler.removeCallbacks(orientationTick);
+    orientationTesting = false;
+    if (orientationMenu != null) orientationMenu.dismiss();
+    if (orientationConfirmation != null) orientationConfirmation.dismiss();
     try {
       super.onDestroy();
     }

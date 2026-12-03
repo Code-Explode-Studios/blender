@@ -2505,6 +2505,25 @@ static void WM_OT_window_new_main(wmOperatorType *ot)
 /* Implemented in GHOST_SystemAndroid.cc; the window manager cannot include GHOST's private
  * headers. */
 extern "C" bool GHOST_android_open_url(const char *url);
+extern "C" bool GHOST_android_show_orientation_settings();
+
+static wmOperatorStatus wm_android_orientation_settings_exec(bContext * /*C*/, wmOperator *op)
+{
+  if (!GHOST_android_show_orientation_settings()) {
+    BKE_report(op->reports, RPT_ERROR, "Could not open Android orientation settings");
+    return OPERATOR_CANCELLED;
+  }
+  return OPERATOR_FINISHED;
+}
+
+static void WM_OT_android_orientation_settings(wmOperatorType *ot)
+{
+  ot->name = "Screen Orientation";
+  ot->idname = "WM_OT_android_orientation_settings";
+  ot->description = "Test landscape, portrait or automatic rotation with timed rollback";
+  ot->exec = wm_android_orientation_settings_exec;
+  ot->flag = OPTYPE_INTERNAL;
+}
 
 static wmOperatorStatus wm_platform_url_open_exec(bContext * /*C*/, wmOperator *op)
 {
@@ -4438,6 +4457,7 @@ void wm_operatortypes_register()
   WM_operatortype_append(WM_OT_virtual_keyboard_toggle);
 #ifdef __ANDROID__
   WM_operatortype_append(WM_OT_platform_url_open);
+  WM_operatortype_append(WM_OT_android_orientation_settings);
 #endif
   WM_operatortype_append(WM_OT_quit_blender);
   WM_operatortype_append(WM_OT_open_mainfile);

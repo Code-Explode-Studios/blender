@@ -2173,6 +2173,7 @@ class USERPREF_PT_input_tablet(InputPanel, CenterAlignMixIn, Panel):
         if hasattr(sys, "getandroidapilevel"):
             col.prop(inputs, "use_android_mobile_touch")
             col.prop(inputs, "show_android_touch_cursor")
+            col.operator("wm.android_orientation_settings", text="Screen Orientation…")
         use_debug = prefs.experimental.use_paint_debug and prefs.view.show_developer_ui
 
         if use_debug:

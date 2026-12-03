@@ -1182,6 +1182,12 @@ extern "C" bool GHOST_android_open_url(const char *url)
   return android_call_activity_bool_string(g_android_app, "openUrl", url);
 }
 
+/* Open Android's independent, timed orientation confirmation dialog. */
+extern "C" bool GHOST_android_show_orientation_settings()
+{
+  return android_call_activity_void(g_android_app, "showOrientationSettings") == GHOST_kSuccess;
+}
+
 GHOST_TSuccess GHOST_SystemAndroid::popupOnScreenKeyboard(GHOST_IWindow * /*window*/)
 {
   return android_call_activity_void(app_, "showKeyboard");
