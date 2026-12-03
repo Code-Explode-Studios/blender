@@ -279,6 +279,10 @@ void GHOST_SystemAndroid::handleNativeWindowResize()
    * black frame. getClientBounds() reads the size from the native window each
    * time it is asked, so nothing else has to be told the new numbers. */
   window_->setNativeWindow(app_->window);
+  if (virtual_mouse_enabled_) {
+    virtualMouseReset();
+    virtualMouseMove(0, 0);
+  }
   pushEvent(std::make_unique<GHOST_Event>(getMilliSeconds(), GHOST_kEventWindowSize, window_));
   /* A size event on its own only relayouts; force the repaint too, the same way
    * the surface-reborn path does. */

@@ -17,6 +17,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <jni.h>
 #include <pthread.h>
 #include <string>
@@ -82,7 +83,7 @@ static bool ghost_android_try_log(const std::string &dir, const char *what)
 static bool ghost_android_diagnostics_enabled()
 {
   const char *value = getenv("BLENDER_ANDROID_DIAGNOSTICS");
-  return value && strcmp(value, "1") == 0;
+  return value && std::strcmp(value, "1") == 0;
 }
 static void ghost_android_open_log(struct android_app *app)
 {

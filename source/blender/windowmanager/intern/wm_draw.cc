@@ -240,17 +240,19 @@ static bool wm_software_cursor_needed_for_window(const wmWindow *win, GrabState 
   return false;
 }
 
-static bool wm_software_cursor_motion_test(const wmWindow *win)
+static bool wm_software_cursor_motion_test(wmWindow *win)
 {
   int xy[2] = {UNPACK2(win->runtime->eventstate->xy)};
 #ifdef __ANDROID__
-  if (GHOST_android_virtual_mouse_enabled()) wm_cursor_position_get(win, &xy[0], &xy[1]);
+  if (GHOST_android_virtual_mouse_enabled() && !wm_cursor_position_get(win, &xy[0], &xy[1])) {
+    copy_v2_v2_int(xy, win->runtime->eventstate->xy);
+  }
 #endif
   return (g_software_cursor.winid != win->winid) ||
          (g_software_cursor.xy[0] != xy[0]) || (g_software_cursor.xy[1] != xy[1]);
 }
 
-static void wm_software_cursor_motion_update(const wmWindow *win)
+static void wm_software_cursor_motion_update(wmWindow *win)
 {
 
   g_software_cursor.winid = win->winid;
@@ -258,7 +260,9 @@ static void wm_software_cursor_motion_update(const wmWindow *win)
   g_software_cursor.xy[1] = win->runtime->eventstate->xy[1];
 #ifdef __ANDROID__
   if (GHOST_android_virtual_mouse_enabled()) {
-    wm_cursor_position_get(win, &g_software_cursor.xy[0], &g_software_cursor.xy[1]);
+    if (!wm_cursor_position_get(win, &g_software_cursor.xy[0], &g_software_cursor.xy[1])) {
+      copy_v2_v2_int(g_software_cursor.xy, win->runtime->eventstate->xy);
+    }
   }
 #endif
 }
@@ -401,7 +405,9 @@ static void wm_software_cursor_draw(wmWindow *win, const GrabState *grab_state)
   int event_xy[2] = {UNPACK2(win->runtime->eventstate->xy)};
 #ifdef __ANDROID__
   if (GHOST_android_virtual_mouse_enabled()) {
-    wm_cursor_position_get(win, &event_xy[0], &event_xy[1]);
+    if (!wm_cursor_position_get(win, &event_xy[0], &event_xy[1])) {
+      copy_v2_v2_int(event_xy, win->runtime->eventstate->xy);
+    }
     const float x = float(event_xy[0]), y = float(event_xy[1]);
     const float size = 36.0f * max_ff(WM_window_dpi_get_scale(win), 1.0f);
     const uint pos = GPU_vertformat_attr_add(immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
