@@ -6541,7 +6541,7 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
         mode = is_one_finger_touch_pan && win->runtime->touch_drag_active ?
                    win->runtime->touch_drag_mode :
                    wm_touch_drag_start_mode(win, pd->x, pd->y, false);
-        if (ELEM(mode, TouchDragMode::Navigate2D, TouchDragMode::Navigate3D)) {
+        if (virtual_gesture || ELEM(mode, TouchDragMode::Navigate2D, TouchDragMode::Navigate3D)) {
           /* Touch navigation uses the finger count, prevent clash with active modifier wheel
            * modifiers. */
           event.modifier = wmEventModifierFlag(0);

@@ -103,6 +103,18 @@ jobs:
           mkdir -p "$backup/verify"
           gh release download "$tag" --repo "$GH_REPO" --pattern blender-s10-mobile-baseline.apk --pattern mobile-baseline-SHA256SUMS.txt --dir "$backup/verify"
           (cd "$backup/verify" && sha256sum -c mobile-baseline-SHA256SUMS.txt)
+          # Preserve the device-tested virtual mouse revision as well.
+          mouse_backup="$RUNNER_TEMP/mouse-baseline"
+          mkdir -p "$mouse_backup"
+          if ! python3 -c 'import json,sys; names={a["name"] for a in json.load(open(sys.argv[1]))["assets"]}; sys.exit(not {"blender-s10-mouse-baseline.apk","mouse-baseline-SHA256SUMS.txt"} <= names)' "$RUNNER_TEMP/mobile-release.json"; then
+            python3 -c 'import json,sys; assert "Source commit: a9dcf59be04a60a206702a193bb6366e74369797." in json.load(open(sys.argv[1]))["body"], "Refusing to back up an unknown mouse APK"' "$RUNNER_TEMP/mobile-release.json"
+            gh release download "$tag" --repo "$GH_REPO" --pattern blender-s10-debug.apk --pattern SHA256SUMS.txt --dir "$mouse_backup"
+            (cd "$mouse_backup" && sha256sum -c SHA256SUMS.txt && mv blender-s10-debug.apk blender-s10-mouse-baseline.apk && sha256sum blender-s10-mouse-baseline.apk > mouse-baseline-SHA256SUMS.txt)
+            gh release upload "$tag" "$mouse_backup/blender-s10-mouse-baseline.apk" "$mouse_backup/mouse-baseline-SHA256SUMS.txt" --clobber --repo "$GH_REPO"
+          fi
+          mkdir -p "$mouse_backup/verify"
+          gh release download "$tag" --repo "$GH_REPO" --pattern blender-s10-mouse-baseline.apk --pattern mouse-baseline-SHA256SUMS.txt --dir "$mouse_backup/verify"
+          (cd "$mouse_backup/verify" && sha256sum -c mouse-baseline-SHA256SUMS.txt)
       - name: Quick repack existing release
         if: steps.mode.outputs.kind == 'quick'
         shell: bash
@@ -214,6 +226,7 @@ jobs:
           # The verified mobile backup is stored on this existing release.
           # Creating an additional release can be forbidden for fork tokens.
           gh release view "$tag" --repo "$GH_REPO" --json assets --jq '.assets[].name' | grep -Fx 'blender-s10-mobile-baseline.apk'
+          gh release view "$tag" --repo "$GH_REPO" --json assets --jq '.assets[].name' | grep -Fx 'blender-s10-mouse-baseline.apk'
           gh release upload "$tag" Build/blender-s10-debug.apk Build/SHA256SUMS.txt --clobber --repo "$GH_REPO"
           gh release edit "$tag" --repo "$GH_REPO" --notes "Rolling experimental ARM64 Lite diagnostic build. Source commit: $GITHUB_SHA. Native source commit: $NATIVE_COMMIT. Build mode: $BUILD_KIND. Build run: $GITHUB_RUN_ID. Back up existing Blender data before replacing a differently signed APK."
           gh release view "$tag" --repo "$GH_REPO" --json assets,url

@@ -291,6 +291,7 @@ static void android_favorite_search_visit(const bContext *C, PointerRNA *ptr, Pr
                                           const char *edit_text,
                                           FunctionRef<void(StringPropertySearchVisitParams)> visit)
 {
+  if (!C || !CTX_wm_space_data(C)) return;
   WM_operatortype_idname_visit_for_search(C, ptr, prop, edit_text, [&](StringPropertySearchVisitParams item) {
     wmOperatorType *target = WM_operatortype_find(item.text.c_str(), true);
     if (target && !(target->flag & OPTYPE_INTERNAL) &&
