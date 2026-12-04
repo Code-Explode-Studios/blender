@@ -99,6 +99,9 @@
 #include "RE_pipeline.h"
 
 namespace blender {
+#ifdef __ANDROID__
+extern "C" bool GHOST_android_virtual_mouse_enabled();
+#endif
 
 /**
  * When a gizmo is highlighted and uses click/drag events,
@@ -6295,7 +6298,7 @@ static bke::WindowRuntime::TouchDragMode wm_touch_drag_start_mode(wmWindow *win,
     }
 #endif
     /* A one finger drag paints instead of orbiting when touch drawing is on. */
-    if ((U.tablet_flag & USER_TABLET_TOUCH_DRAWING) && area->runtime.is_tool_set &&
+    if (allow_widget_dragging && (U.tablet_flag & USER_TABLET_TOUCH_DRAWING) && area->runtime.is_tool_set &&
         wm_tool_draws_with_brush(area->runtime.tool))
     {
       return TouchDragMode::Mouse;
@@ -6522,7 +6525,12 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
       if (!mobile_touch && pd->numFingers == 1) {
         break;
       }
-      const uint8_t fingers = mobile_touch ? pd->numFingers : 0;
+#ifdef __ANDROID__
+      const bool virtual_gesture = GHOST_android_virtual_mouse_enabled() && pd->numFingers == 2;
+#else
+      constexpr bool virtual_gesture = false;
+#endif
+      const uint8_t fingers = (mobile_touch || virtual_gesture) ? pd->numFingers : 0;
       const bool is_one_finger_touch_pan = pd->subtype == GHOST_kTrackpadEventScroll &&
                                            fingers == 1;
       using TouchDragMode = bke::WindowRuntime::TouchDragMode;
@@ -6565,7 +6573,7 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
           break;
         case GHOST_kTrackpadEventScroll:
         default:
-          if (is_one_finger_touch_pan && mode == TouchDragMode::Navigate3D) {
+          if ((is_one_finger_touch_pan || virtual_gesture) && mode == TouchDragMode::Navigate3D) {
             /* View rotation consumes trackpad deltas in the opposite direction to a direct
              * pointer drag. */
             event.type = MOUSEROTATE;
@@ -6585,7 +6593,7 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
        * finger, however, and owns the logical pointer position. Do not rewind that position to
        * the origin after every pan event, as UI redraws would alternate hover between both
        * coordinates (especially visible while horizontally scrolling thin headers). */
-      if (!is_one_finger_touch_pan) {
+      if (!is_one_finger_touch_pan && !virtual_gesture) {
         copy_v2_v2_int(event_state->xy, event.xy);
       }
       event.val = KM_NOTHING;

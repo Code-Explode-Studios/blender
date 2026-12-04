@@ -391,22 +391,6 @@ int32_t GHOST_SystemAndroid::handleMotionEvent(AInputEvent *event)
     return 1;
   }
 
-  /* Virtual mouse contacts do not reach direct touch navigation. */
-  if (tool_type == AMOTION_EVENT_TOOL_TYPE_FINGER || virtual_mouse_ignore_) {
-    if (virtual_mouse_ignore_) {
-      if (action == AMOTION_EVENT_ACTION_DOWN) {
-        virtual_mouse_ignore_ = false;
-      }
-      else {
-        if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) {
-          virtual_mouse_ignore_ = false;
-        }
-        return 1;
-      }
-    }
-    if (virtual_mouse_enabled_) return handleVirtualMouseEvent(event);
-  }
-
   /* Preserve the existing modifier-wheel overlay. Raw captured contacts are
    * consumed by WM before they can become viewport gestures. */
   if (action == AMOTION_EVENT_ACTION_DOWN && count > 0) {
@@ -416,6 +400,7 @@ int32_t GHOST_SystemAndroid::handleMotionEvent(AInputEvent *event)
       const int32_t x = int32_t(ghost_android_scale_input(AMotionEvent_getX(event, 0)));
       const int32_t y = int32_t(ghost_android_scale_input(AMotionEvent_getY(event, 0)));
       if (window_->shouldCaptureTouch(x, y)) {
+        virtualMouseReset();
         touchCancelPending();
         touch_last_tap_valid_ = false;
         touch_wheel_sequence_ = touch_wheel_contact_ = true;
@@ -461,6 +446,22 @@ int32_t GHOST_SystemAndroid::handleMotionEvent(AInputEvent *event)
       touch_wheel_sequence_ = false;
     }
     return 1;
+  }
+
+  /* Virtual mouse contacts do not reach direct touch navigation. */
+  if (tool_type == AMOTION_EVENT_TOOL_TYPE_FINGER || virtual_mouse_ignore_) {
+    if (virtual_mouse_ignore_) {
+      if (action == AMOTION_EVENT_ACTION_DOWN) {
+        virtual_mouse_ignore_ = false;
+      }
+      else {
+        if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) {
+          virtual_mouse_ignore_ = false;
+        }
+        return 1;
+      }
+    }
+    if (virtual_mouse_enabled_) return handleVirtualMouseEvent(event);
   }
 
   /* Never convert the final finger of a pinch into a new click or drag. */
@@ -865,6 +866,8 @@ void GHOST_SystemAndroid::virtualMouseReset()
   if (virtual_mouse_dragging_) virtualMouseButton(GHOST_kButtonMaskLeft, false);
   virtual_mouse_contact_ = virtual_mouse_dragging_ = false;
   virtual_mouse_moved_ = virtual_mouse_two_fingers_ = false;
+  virtual_mouse_hold_ready_ = virtual_mouse_gesture_finished_ = false;
+  gesture_active_ = false;
   virtual_mouse_travel_ = 0;
   virtual_mouse_fraction_x_ = virtual_mouse_fraction_y_ = 0;
 }
@@ -896,8 +899,9 @@ void GHOST_SystemAndroid::virtualMouseHoldCheck()
       !virtual_mouse_moved_ && !virtual_mouse_dragging_ &&
       getMilliSeconds() - virtual_mouse_down_time_ >= 500)
   {
-    virtual_mouse_dragging_ = true;
-    virtualMouseButton(GHOST_kButtonMaskLeft, true);
+    /* Wait for movement before pressing left. A stationary hold opens the
+     * context menu on release; a hold followed by movement still drags. */
+    virtual_mouse_hold_ready_ = true;
   }
 }
 
@@ -933,12 +937,49 @@ int32_t GHOST_SystemAndroid::handleVirtualMouseEvent(AInputEvent *event)
       virtual_mouse_moved_ = true;
     }
     virtual_mouse_two_fingers_ = true;
+    if (count == 2) {
+      const float x1 = ghost_android_scale_input(AMotionEvent_getX(event, 1));
+      const float y1 = ghost_android_scale_input(AMotionEvent_getY(event, 1));
+      virtual_mouse_gesture_x_ = virtual_mouse_gesture_prev_x_ = (x + x1) * 0.5f;
+      virtual_mouse_gesture_y_ = virtual_mouse_gesture_prev_y_ = (y + y1) * 0.5f;
+      virtual_mouse_gesture_distance_ = virtual_mouse_gesture_prev_distance_ = std::hypot(x1-x, y1-y);
+      gesture_kind_ = GestureKind::Undecided;
+      virtual_mouse_hold_ready_ = false;
+      virtual_mouse_gesture_finished_ = false;
+    }
+    return 1;
+  }
+  if (action == AMOTION_EVENT_ACTION_POINTER_UP && virtual_mouse_two_fingers_) {
+    virtual_mouse_gesture_finished_ = true;
     return 1;
   }
   if (action == AMOTION_EVENT_ACTION_MOVE) {
     if (virtual_mouse_two_fingers_) {
-      if (std::hypot(x - virtual_mouse_last_x_, y - virtual_mouse_last_y_) > 14.0f) {
+      if (count != 2 || virtual_mouse_gesture_finished_) return 1;
+      const float x1 = ghost_android_scale_input(AMotionEvent_getX(event, 1));
+      const float y1 = ghost_android_scale_input(AMotionEvent_getY(event, 1));
+      const float cx = (x+x1)*0.5f, cy = (y+y1)*0.5f;
+      const float dist = std::hypot(x1-x, y1-y);
+      if (gesture_kind_ == GestureKind::Undecided) {
+        const float moved = std::hypot(cx-virtual_mouse_gesture_x_, cy-virtual_mouse_gesture_y_);
+        const float spread = std::fabs(dist-virtual_mouse_gesture_distance_);
+        if (moved < GESTURE_DECIDE_PX && spread < GESTURE_DECIDE_PX) return 1;
+        gesture_kind_ = spread > moved ? GestureKind::Zoom : GestureKind::Pan;
         virtual_mouse_moved_ = true;
+      }
+      const bool zoom = gesture_kind_ == GestureKind::Zoom;
+      const int dx = int(zoom ? dist-virtual_mouse_gesture_prev_distance_ : cx-virtual_mouse_gesture_prev_x_);
+      const int dy = zoom ? 0 : int(cy-virtual_mouse_gesture_prev_y_);
+      if (dx || dy) {
+        pushEvent(std::make_unique<GHOST_EventTrackpad>(getMilliSeconds(), window_,
+            zoom ? GHOST_kTrackpadEventMagnify : GHOST_kTrackpadEventScroll,
+            int32_t(virtual_mouse_gesture_x_), int32_t(virtual_mouse_gesture_y_),
+            dx, dy, !zoom, 2));
+        if (zoom) virtual_mouse_gesture_prev_distance_ += dx;
+        else {
+          virtual_mouse_gesture_prev_x_ += dx;
+          virtual_mouse_gesture_prev_y_ += dy;
+        }
       }
       return 1;
     }
@@ -946,7 +987,14 @@ int32_t GHOST_SystemAndroid::handleVirtualMouseEvent(AInputEvent *event)
     virtual_mouse_last_x_ = x;
     virtual_mouse_last_y_ = y;
     virtual_mouse_travel_ += std::hypot(dx, dy);
-    if (virtual_mouse_travel_ > 8.0f) virtual_mouse_moved_ = true;
+    if (virtual_mouse_travel_ > 8.0f) {
+      if (!virtual_mouse_moved_ && virtual_mouse_hold_ready_ && !virtual_mouse_dragging_) {
+        virtualMouseMove(0, 0);
+        virtualMouseButton(GHOST_kButtonMaskLeft, true);
+        virtual_mouse_dragging_ = true;
+      }
+      virtual_mouse_moved_ = true;
+    }
     if (virtual_mouse_moved_ || virtual_mouse_dragging_) virtualMouseMove(dx, dy);
     return 1;
   }
@@ -956,7 +1004,11 @@ int32_t GHOST_SystemAndroid::handleVirtualMouseEvent(AInputEvent *event)
       virtual_mouse_dragging_ = false;
     }
     else if (!virtual_mouse_moved_) {
-      const GHOST_TButton button = virtual_mouse_two_fingers_ ? GHOST_kButtonMaskRight : GHOST_kButtonMaskLeft;
+      /* Restore the logical pointer before clicking after a viewport gesture. */
+      virtualMouseMove(0, 0);
+      const bool context_click = virtual_mouse_two_fingers_ || virtual_mouse_hold_ready_ ||
+          getMilliSeconds() - virtual_mouse_down_time_ >= 500;
+      const GHOST_TButton button = context_click ? GHOST_kButtonMaskRight : GHOST_kButtonMaskLeft;
       virtualMouseButton(button, true);
       virtualMouseButton(button, false);
     }

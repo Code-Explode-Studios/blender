@@ -18,6 +18,10 @@
 
 #include "BKE_blender_user_menu.hh"
 #include "BKE_context.hh"
+#include "BKE_report.hh"
+#include "BKE_wm_runtime.hh"
+#include "DNA_windowmanager_types.h"
+#include "DNA_userdef_types.h"
 #include "BKE_idprop.hh"
 #include "BKE_screen.hh"
 
@@ -35,6 +39,8 @@
 #include "UI_resources.hh"
 
 #include "RNA_access.hh"
+#include "RNA_define.hh"
+#include "wm_event_types.hh"
 #include "RNA_path.hh"
 #include "RNA_prototypes.hh"
 
@@ -262,94 +268,166 @@ static void handle_operator_asset_reference_props(const bContext &C,
   WM_operator_properties_free(&opptr);
 }
 
-static const char *screen_user_menu_delete_operator(const eContextObjectMode mode)
+#ifdef __ANDROID__
+/* Add real saved user-menu entries rather than running or recording key presses. */
+static bool android_favorite_add(bContext *C, wmOperator *op, wmOperatorType *target,
+                                 const IDProperty *properties, const char *label = nullptr)
 {
-  switch (mode) {
-    case CTX_MODE_EDIT_MESH:
-      return "MESH_OT_delete";
-    case CTX_MODE_EDIT_CURVE:
-    case CTX_MODE_EDIT_SURFACE:
-      return "CURVE_OT_delete";
-    case CTX_MODE_EDIT_TEXT:
-      return "FONT_OT_delete";
-    case CTX_MODE_EDIT_ARMATURE:
-      return "ARMATURE_OT_delete";
-    case CTX_MODE_EDIT_METABALL:
-      return "MBALL_OT_delete_metaelems";
-    case CTX_MODE_EDIT_CURVES:
-      return "CURVES_OT_delete";
-    case CTX_MODE_EDIT_GREASE_PENCIL:
-    case CTX_MODE_PAINT_GREASE_PENCIL:
-      return "GREASE_PENCIL_OT_delete";
-    case CTX_MODE_EDIT_POINTCLOUD:
-      return "POINTCLOUD_OT_delete";
-    default:
-      return "OBJECT_OT_delete";
+  if (!target || !CTX_wm_space_data(C)) return false;
+  bUserMenu *um = ED_screen_user_menu_ensure(C);
+  const auto call_context = wm::OpCallContext::InvokeRegionWin;
+  if (!ED_screen_user_menu_item_find_operator(&um->items, target,
+      const_cast<IDProperty *>(properties), "", call_context))
+  {
+    ED_screen_user_menu_item_add_operator(&um->items, label ? label : target->name,
+        target, properties, "", call_context);
+    U.runtime.is_dirty = true;
   }
+  BKE_reportf(op->reports, RPT_INFO, "Quick Favorites: %s", label ? label : target->name);
+  return true;
 }
+
+static void android_favorite_search_visit(const bContext *C, PointerRNA *ptr, PropertyRNA *prop,
+                                          const char *edit_text,
+                                          FunctionRef<void(StringPropertySearchVisitParams)> visit)
+{
+  WM_operatortype_idname_visit_for_search(C, ptr, prop, edit_text, [&](StringPropertySearchVisitParams item) {
+    wmOperatorType *target = WM_operatortype_find(item.text.c_str(), true);
+    if (target && !(target->flag & OPTYPE_INTERNAL) &&
+        WM_operator_poll_context(const_cast<bContext *>(C), target, wm::OpCallContext::InvokeRegionWin))
+    {
+      visit(item);
+    }
+  });
+}
+
+static wmOperatorStatus android_favorite_search_exec(bContext *C, wmOperator *op)
+{
+  const std::string id = RNA_string_get(op->ptr, "action");
+  wmOperatorType *target = WM_operatortype_find(id.c_str(), true);
+  if (!target || (target->flag & OPTYPE_INTERNAL) ||
+      !WM_operator_poll_context(C, target, wm::OpCallContext::InvokeRegionWin) ||
+      !android_favorite_add(C, op, target, nullptr))
+  {
+    BKE_report(op->reports, RPT_ERROR, "Select a valid action for this editor and mode");
+    return OPERATOR_CANCELLED;
+  }
+  return OPERATOR_FINISHED;
+}
+
+static wmOperatorStatus android_favorite_search_invoke(bContext *C, wmOperator *op, const wmEvent *)
+{
+  return WM_operator_props_dialog_popup(C, op, 280, "Add Action", "Add to Favorites");
+}
+
+static void SCREEN_OT_android_favorite_search(wmOperatorType *ot)
+{
+  ot->name = "Search Actions";
+  ot->idname = "SCREEN_OT_android_favorite_search";
+  ot->description = "Find an available Blender operation and add it to Quick Favorites";
+  ot->invoke = android_favorite_search_invoke;
+  ot->exec = android_favorite_search_exec;
+  ot->flag = OPTYPE_INTERNAL;
+  PropertyRNA *prop = RNA_def_string(ot->srna, "action", nullptr, 64, "Action", "Search by operator name");
+  RNA_def_property_string_search_func_runtime(prop, android_favorite_search_visit, PROP_STRING_SEARCH_SORT);
+}
+
+static void android_favorite_capture_cancel(bContext *C, wmOperator *)
+{
+  ED_workspace_status_text(C, nullptr);
+}
+
+static wmOperatorStatus android_favorite_capture_invoke(bContext *C, wmOperator *op, const wmEvent *)
+{
+  if (!CTX_wm_area(C) || !CTX_wm_region(C)) return OPERATOR_CANCELLED;
+  ED_workspace_status_text(C, "Press a shortcut to add its action; Esc or right-click cancels");
+  BKE_report(op->reports, RPT_INFO, "Press a keyboard shortcut (use KEYBOARD if needed)");
+  WM_event_add_modal_handler(C, op);
+  return OPERATOR_RUNNING_MODAL;
+}
+
+static wmOperatorStatus android_favorite_capture_modal(bContext *C, wmOperator *op, const wmEvent *event)
+{
+  if (event->val == KM_PRESS && ELEM(event->type, EVT_ESCKEY, RIGHTMOUSE)) {
+    android_favorite_capture_cancel(C, op);
+    return OPERATOR_CANCELLED;
+  }
+  if (!ISKEYBOARD(event->type) || ISKEYMODIFIER(event->type) || event->val != KM_PRESS) {
+    return OPERATOR_RUNNING_MODAL | OPERATOR_PASS_THROUGH;
+  }
+  wmWindow *win = CTX_wm_window(C);
+  ScrArea *area = CTX_wm_area(C);
+  ARegion *region = CTX_wm_region(C);
+  if (!win || !area || !region) {
+    android_favorite_capture_cancel(C, op);
+    return OPERATOR_CANCELLED;
+  }
+  wmWindowManager *wm = CTX_wm_manager(C);
+  ListBaseT<wmEventHandler> *handlers[] = {
+      &region->runtime->handlers, &area->handlers, &win->runtime->handlers};
+  wmKeyMapItem *kmi = nullptr;
+  for (auto *list : handlers) {
+    kmi = WM_event_match_keymap_item_from_handlers(C, wm, win, list, event);
+    if (kmi) break;
+  }
+  if (!kmi) {
+    BKE_report(op->reports, RPT_INFO, "No active action for that shortcut; try another");
+    return OPERATOR_RUNNING_MODAL;
+  }
+  wmOperatorType *target = WM_operatortype_find(kmi->idname, true);
+  if (!target) return OPERATOR_RUNNING_MODAL;
+  /* X in mesh Edit Mode opens Delete, rather than directly deleting geometry.
+   * Save that actual menu (and its label) instead of a generic Call Menu action. */
+  if (STREQ(target->idname, "WM_OT_call_menu") && kmi->ptr) {
+    const std::string name = RNA_string_get(kmi->ptr, "name");
+    if (MenuType *mt = WM_menutype_find(name.c_str(), true)) {
+      bUserMenu *um = ED_screen_user_menu_ensure(C);
+      if (!ED_screen_user_menu_item_find_menu(&um->items, mt)) {
+        ED_screen_user_menu_item_add_menu(&um->items, mt->label, mt);
+        U.runtime.is_dirty = true;
+      }
+      BKE_reportf(op->reports, RPT_INFO, "Quick Favorites: %s", mt->label);
+      android_favorite_capture_cancel(C, op);
+      return OPERATOR_FINISHED;
+    }
+  }
+  if (target->flag & OPTYPE_INTERNAL) {
+    BKE_report(op->reports, RPT_INFO, "This shortcut is an internal action; try another");
+    return OPERATOR_RUNNING_MODAL;
+  }
+  const std::string label = WM_operatortype_name(target, kmi->ptr);
+  const bool added = android_favorite_add(C, op, target, kmi->properties, label.c_str());
+  android_favorite_capture_cancel(C, op);
+  return added ? OPERATOR_FINISHED : OPERATOR_CANCELLED;
+}
+
+static void SCREEN_OT_android_favorite_capture(wmOperatorType *ot)
+{
+  ot->name = "Capture Shortcut";
+  ot->idname = "SCREEN_OT_android_favorite_capture";
+  ot->description = "Press a key combination to save its current Blender action without running it";
+  ot->invoke = android_favorite_capture_invoke;
+  ot->modal = android_favorite_capture_modal;
+  ot->cancel = android_favorite_capture_cancel;
+  ot->flag = OPTYPE_INTERNAL;
+}
+
+static void android_favorite_add_menu_draw(const bContext *, Menu *menu)
+{
+  menu->layout->operator_context_set(wm::OpCallContext::InvokeRegionWin);
+  menu->layout->op("SCREEN_OT_android_favorite_search", "Search Actions", ICON_VIEWZOOM);
+  menu->layout->op("SCREEN_OT_android_favorite_capture", "Capture Shortcut", ICON_NONE);
+}
+#endif
 
 static void screen_user_menu_draw(const bContext *C, Menu *menu)
 {
-  /* Android demo: Fixed quick favorites overrides for demo purposes. */
-  if (CTX_wm_view3d(C)) {
-    ui::Layout &layout = *menu->layout;
-    const eContextObjectMode mode = CTX_data_mode_enum(C);
-    layout.operator_context_set(wm::OpCallContext::InvokeRegionWin);
-
-    if (ELEM(mode, CTX_MODE_SCULPT, CTX_MODE_PAINT_GREASE_PENCIL)) {
-      PointerRNA ptr = layout.op("WM_OT_radial_control", "Brush Size", ICON_NONE);
-
-      if (mode == CTX_MODE_SCULPT) {
-        RNA_string_set(&ptr, "data_path_primary", "tool_settings.sculpt.brush.size");
-        RNA_string_set(
-            &ptr, "data_path_secondary", "tool_settings.sculpt.unified_paint_settings.size");
-        RNA_string_set(&ptr, "use_secondary", "tool_settings.sculpt.brush.use_unified_size");
-        RNA_string_set(&ptr, "rotation_path", "tool_settings.sculpt.brush.texture_slot.angle");
-        RNA_string_set(&ptr, "color_path", "tool_settings.sculpt.brush.cursor_color_add");
-        RNA_string_set(&ptr, "image_id", "tool_settings.sculpt.brush");
-      }
-      else if (mode == CTX_MODE_PAINT_GREASE_PENCIL) {
-        RNA_string_set(&ptr, "data_path_primary", "tool_settings.gpencil_paint.brush.size");
-      }
-
-      RNA_boolean_set(&ptr, "use_pen", true);
-
-      ptr = layout.op("WM_OT_call_asset_shelf_popover", "Select Brush", ICON_NONE);
-      const char *asset_shelf_popover_mode = mode == CTX_MODE_SCULPT ?
-                                                 "VIEW3D_AST_brush_sculpt" :
-                                                 "VIEW3D_AST_brush_gpencil_paint";
-      RNA_string_set(&ptr, "name", asset_shelf_popover_mode);
-
-      layout.separator();
-
-      if (mode == CTX_MODE_SCULPT) {
-        layout.op("OBJECT_OT_voxel_remesh", std::nullopt, ICON_NONE);
-        layout.op("PAINT_OT_mask_flood_fill", "Clear Mask", ICON_NONE);
-
-        layout.separator();
-      }
-      else if (mode == CTX_MODE_PAINT_GREASE_PENCIL) {
-        ptr = layout.op("VIEW3D_OT_view_roll_set", "Reset Roll", ICON_NONE);
-        RNA_float_set(&ptr, "angle", 0.0f);
-        layout.op("VIEW3D_OT_view_flip", std::nullopt, ICON_NONE);
-
-        layout.separator();
-      }
-    }
-
-    if (ELEM(mode, CTX_MODE_OBJECT, CTX_MODE_EDIT_MESH)) {
-      layout.op("VIEW3D_OT_localview", std::nullopt, ICON_NONE);
-    }
-    if (mode == CTX_MODE_EDIT_CURVE) {
-      layout.op("CURVE_OT_select_all", "Select All Curves", ICON_NONE);
-    }
-    PointerRNA ptr = layout.op(screen_user_menu_delete_operator(mode), "Delete", ICON_NONE);
-    if (mode == CTX_MODE_EDIT_CURVE) {
-      RNA_enum_set_identifier(nullptr, &ptr, "type", "VERT");
-    }
-    return;
+#ifdef __ANDROID__
+  if (MenuType *add_menu = WM_menutype_find("SCREEN_MT_android_favorite_add", true)) {
+    menu->layout->menu(add_menu, "Add Action", ICON_ADD);
+    menu->layout->separator();
   }
-
+#endif
   /* Enable when we have the ability to edit menus. */
   const bool show_missing = false;
   char label[512];
@@ -474,6 +552,16 @@ static void screen_user_menu_draw(const bContext *C, Menu *menu)
 
 void ED_screen_user_menu_register()
 {
+#ifdef __ANDROID__
+  WM_operatortype_append(SCREEN_OT_android_favorite_search);
+  WM_operatortype_append(SCREEN_OT_android_favorite_capture);
+  MenuType *add_menu = MEM_new_zeroed<MenuType>(__func__);
+  STRNCPY_UTF8(add_menu->idname, "SCREEN_MT_android_favorite_add");
+  STRNCPY_UTF8(add_menu->label, N_("Add Action"));
+  STRNCPY_UTF8(add_menu->translation_context, BLT_I18NCONTEXT_DEFAULT_BPYRNA);
+  add_menu->draw = android_favorite_add_menu_draw;
+  WM_menutype_add(add_menu);
+#endif
   MenuType *mt = MEM_new_zeroed<MenuType>(__func__);
   STRNCPY_UTF8(mt->idname, "SCREEN_MT_user_menu");
   STRNCPY_UTF8(mt->label, N_("Quick Favorites"));

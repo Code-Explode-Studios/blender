@@ -420,8 +420,12 @@ void wm_modifier_wheel_popup(bContext *C, wmWindow *win, const int xy[2])
   CTX_wm_window_set(C, win);
   CTX_wm_area_set(C, area);
   CTX_wm_region_set(C, region);
-  const int anchor[2] = {int(wheel.center[0] + wheel_radius(wheel) + UI_UNIT_X),
-                         int(wheel.center[1])};
+  const int2 size = WM_window_native_pixel_size(win);
+  /* Start near the top on short screens; Blender's popup clipping and scroll
+   * arrows keep long favorite lists within the available window. */
+  const int anchor[2] = {
+      std::clamp(int(wheel.center[0] + wheel_radius(wheel) + UI_UNIT_X), 0, std::max(0, size[0] - 1)),
+      std::max(0, size[1] - int(2.0f * UI_UNIT_Y))};
   WM_tooltip_clear(C, win);
   if (!ui::popup_menu_close_by_name(C, win, "SCREEN_MT_user_menu")) {
     ui::popup_menu_invoke(C, "SCREEN_MT_user_menu", nullptr, anchor);

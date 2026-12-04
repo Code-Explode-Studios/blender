@@ -113,6 +113,12 @@ class GHOST_SystemAndroid : public GHOST_System {
   float virtual_mouse_last_x_ = 0, virtual_mouse_last_y_ = 0;
   float virtual_mouse_fraction_x_ = 0, virtual_mouse_fraction_y_ = 0;
   float virtual_mouse_travel_ = 0;
+  float virtual_mouse_gesture_x_ = 0, virtual_mouse_gesture_y_ = 0;
+  float virtual_mouse_gesture_distance_ = 0;
+  float virtual_mouse_gesture_prev_x_ = 0, virtual_mouse_gesture_prev_y_ = 0;
+  float virtual_mouse_gesture_prev_distance_ = 0;
+  bool virtual_mouse_gesture_finished_ = false;
+  bool virtual_mouse_hold_ready_ = false;
   uint64_t virtual_mouse_down_time_ = 0;
 
   android_app *app_;
