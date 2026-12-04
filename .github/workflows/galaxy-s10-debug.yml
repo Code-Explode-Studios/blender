@@ -82,6 +82,27 @@ jobs:
             fi
           fi
           echo "Quick mode: reusing native engine from $base"
+      - name: Preserve working mobile APK before expensive build
+        if: steps.mode.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=s10-debug
+          gh release view "$tag" --repo "$GH_REPO" --json body,assets > "$RUNNER_TEMP/mobile-release.json"
+          backup="$RUNNER_TEMP/mobile-baseline"
+          mkdir -p "$backup"
+          if ! python3 -c 'import json,sys; names={a["name"] for a in json.load(open(sys.argv[1]))["assets"]}; sys.exit(not {"blender-s10-mobile-baseline.apk","mobile-baseline-SHA256SUMS.txt"} <= names)' "$RUNNER_TEMP/mobile-release.json"; then
+            python3 -c 'import json,sys; assert "Source commit: dfffe3ad579b2c2334c0b1203cdc528a8a0483ca." in json.load(open(sys.argv[1]))["body"], "Refusing to back up an unknown APK"' "$RUNNER_TEMP/mobile-release.json"
+            gh release download "$tag" --repo "$GH_REPO" --pattern blender-s10-debug.apk --pattern SHA256SUMS.txt --dir "$backup"
+            (cd "$backup" && sha256sum -c SHA256SUMS.txt && mv blender-s10-debug.apk blender-s10-mobile-baseline.apk && sha256sum blender-s10-mobile-baseline.apk > mobile-baseline-SHA256SUMS.txt)
+            gh release upload "$tag" "$backup/blender-s10-mobile-baseline.apk" "$backup/mobile-baseline-SHA256SUMS.txt" --clobber --repo "$GH_REPO"
+          fi
+          mkdir -p "$backup/verify"
+          gh release download "$tag" --repo "$GH_REPO" --pattern blender-s10-mobile-baseline.apk --pattern mobile-baseline-SHA256SUMS.txt --dir "$backup/verify"
+          (cd "$backup/verify" && sha256sum -c mobile-baseline-SHA256SUMS.txt)
       - name: Quick repack existing release
         if: steps.mode.outputs.kind == 'quick'
         shell: bash
@@ -190,21 +211,9 @@ jobs:
           if ! gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$GH_REPO" --target "$GITHUB_SHA" --title "Galaxy S10 diagnostic APK" --notes "Rolling experimental ARM64 Lite diagnostic build. Source: galaxy-s10-compatibility." --prerelease
           fi
-          # Keep the device-confirmed working APK available independently of rolling test builds.
-          if ! gh release view s10-working-baseline --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release view "$tag" --repo "$GH_REPO" --json body --jq .body | grep -F 'Source commit: 54cbffa48d2cf76cb2dc069098395fe8e2d88a15.'
-            mkdir -p "$RUNNER_TEMP/working-baseline"
-            gh release download "$tag" --repo "$GH_REPO" --pattern blender-s10-debug.apk --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/working-baseline"
-            (cd "$RUNNER_TEMP/working-baseline" && sha256sum -c SHA256SUMS.txt)
-            gh release create s10-working-baseline "$RUNNER_TEMP/working-baseline/blender-s10-debug.apk" "$RUNNER_TEMP/working-baseline/SHA256SUMS.txt" --repo "$GH_REPO" --target 54cbffa48d2cf76cb2dc069098395fe8e2d88a15 --title "Galaxy S10 working baseline" --notes "Device-confirmed startup on Galaxy S10, before mobile touch changes." --prerelease
-          fi
-          if ! gh release view s10-mobile-baseline --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release view "$tag" --repo "$GH_REPO" --json body --jq .body | grep -F 'Source commit: dfffe3ad579b2c2334c0b1203cdc528a8a0483ca.'
-            mkdir -p "$RUNNER_TEMP/mobile-baseline"
-            gh release download "$tag" --repo "$GH_REPO" --pattern blender-s10-debug.apk --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/mobile-baseline"
-            (cd "$RUNNER_TEMP/mobile-baseline" && sha256sum -c SHA256SUMS.txt)
-            gh release create s10-mobile-baseline "$RUNNER_TEMP/mobile-baseline/blender-s10-debug.apk" "$RUNNER_TEMP/mobile-baseline/SHA256SUMS.txt" --repo "$GH_REPO" --target dfffe3ad579b2c2334c0b1203cdc528a8a0483ca --title "Galaxy S10 mobile baseline" --notes "Device-confirmed mobile navigation, Python add-ons and portrait before virtual mouse changes." --prerelease
-          fi
+          # The verified mobile backup is stored on this existing release.
+          # Creating an additional release can be forbidden for fork tokens.
+          gh release view "$tag" --repo "$GH_REPO" --json assets --jq '.assets[].name' | grep -Fx 'blender-s10-mobile-baseline.apk'
           gh release upload "$tag" Build/blender-s10-debug.apk Build/SHA256SUMS.txt --clobber --repo "$GH_REPO"
           gh release edit "$tag" --repo "$GH_REPO" --notes "Rolling experimental ARM64 Lite diagnostic build. Source commit: $GITHUB_SHA. Native source commit: $NATIVE_COMMIT. Build mode: $BUILD_KIND. Build run: $GITHUB_RUN_ID. Back up existing Blender data before replacing a differently signed APK."
           gh release view "$tag" --repo "$GH_REPO" --json assets,url
