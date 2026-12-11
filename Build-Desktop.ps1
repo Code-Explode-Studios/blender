@@ -47,7 +47,7 @@ try {
     if ($ConfigureOnly) { Write-Host "Configured: $Build"; return }
     $Line = Get-Content $Cache | Where-Object { $_ -match '^CMAKE_INSTALL_PREFIX:[^=]+=' } | Select-Object -First 1
     if (-not $Line) { throw 'CMake install prefix not found.' }
-    $Prefix = ($Line -split '=',2)[1]
+    $Prefix = ($Line -split '=',2)[1].Replace('${BUILD_TYPE}', '')
     $Exe = Join-Path $Prefix 'blender.exe'
     if (-not (Test-Path $Exe)) { throw "Installed blender.exe not found at $Exe" }
     Write-Host "Desktop Blender: $Exe"
