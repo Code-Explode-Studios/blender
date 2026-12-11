@@ -5,10 +5,11 @@ namespace blender {
 struct BMesh;
 
 /**
- * One uniform linear subdivision of a fully selected, plain triangle/quad mesh.
+ * One uniform linear subdivision of a fully selected triangle/quad mesh.
  * Edge midpoint IDs and output edge IDs have single owners even across connected faces.
  * Workers write disjoint flat arrays; BMesh reconstruction is serial. No source topology
- * is mutated (indices may be ensured). No custom data or selection history is accepted.
+ * is mutated (indices may be ensured). Supported value-only attributes are interpolated
+ * per vertex/corner or copied per edge/face. Unsupported layers and history are rejected.
  * Cancellation callback runs only on the coordinating thread. Returns an owned mesh
  * or nullptr on unsupported input/cancellation. Not a general BMesh subdivide replacement.
  */

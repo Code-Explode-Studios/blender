@@ -379,12 +379,17 @@ static wmOperatorStatus topology_start(bContext *C, wmOperator *op, const Topolo
     return OPERATOR_CANCELLED;
   }
   if ((kind == TopologyKind::SubdivideIslands || kind == TopologyKind::SubdivideConnected) &&
-      (bm->vdata.totlayer || bm->edata.totlayer || bm->ldata.totlayer || bm->pdata.totlayer ||
-       bm->selected.first() || bm->totvert != bm->totvertsel || bm->totedge != bm->totedgesel ||
+      (bm->selected.first() || bm->totvert != bm->totvertsel || bm->totedge != bm->totedgesel ||
        bm->totface != bm->totfacesel))
   {
     BKE_report(op->reports, RPT_WARNING,
-               "Parallel subdivision requires fully selected plain geometry without selection history");
+               "Parallel subdivision requires full selection without selection history");
+    return OPERATOR_CANCELLED;
+  }
+  if (kind == TopologyKind::SubdivideIslands &&
+      (bm->vdata.totlayer || bm->edata.totlayer || bm->ldata.totlayer || bm->pdata.totlayer))
+  {
+    BKE_report(op->reports, RPT_WARNING, "Parallel islands requires plain geometry");
     return OPERATOR_CANCELLED;
   }
   if (kind == TopologyKind::Decimate &&
@@ -502,6 +507,8 @@ static wmOperatorStatus topology_modal(bContext *C, wmOperator *op, const wmEven
       BKE_report(op->reports, RPT_ERROR,
                  job.kind == TopologyKind::SubdivideIslands ?
                      "Parallel islands failed or fewer than two disconnected islands; mesh unchanged" :
+                 job.kind == TopologyKind::SubdivideConnected ?
+                     "Connected subdivision failed or unsupported attributes; mesh unchanged" :
                      "Background topology failed; mesh unchanged");
     }
     topology_cleanup(op);

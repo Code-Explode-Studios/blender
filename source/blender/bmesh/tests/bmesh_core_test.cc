@@ -8,6 +8,7 @@
 #include "BLI_array.hh"
 
 #include "BKE_gtest_base.hh"
+#include "BKE_customdata.hh"
 
 #include "bmesh.hh"
 #include "bmesh_tools.hh"
@@ -313,7 +314,7 @@ TEST_F(BMeshCoreTest, ConnectedSubdivisionWeldedMixedFaces)
   if (cancelled) {
     BM_mesh_free(cancelled);
   }
-  BM_data_layer_add(source, &source->vdata, CD_PROP_FLOAT);
+  BM_data_layer_add(source, &source->vdata, CD_PROP_INT32);
   BMesh *unsupported = BM_mesh_subdivide_connected_parallel(source);
   EXPECT_EQ(unsupported, nullptr);
   if (unsupported) {
@@ -356,6 +357,108 @@ TEST_F(BMeshCoreTest, ConnectedSubdivisionLargeGrid)
   }
   EXPECT_EQ(source->totvert, verts);
   EXPECT_EQ(source->totface, faces);
+  BM_mesh_free(source);
+}
+
+TEST_F(BMeshCoreTest, ConnectedSubdivisionUVSeamAndAttributes)
+{
+  BMeshCreateParams params{};
+  params.use_toolflags = true;
+  BMesh *source = BM_mesh_create(&bm_mesh_allocsize_default, &params);
+  BM_data_layer_add_named(source, &source->vdata, CD_PROP_FLOAT, "weight");
+  BM_data_layer_add_named(source, &source->vdata, CD_PROP_BYTE_COLOR, "color");
+  BM_data_layer_add_named(source, &source->ldata, CD_PROP_FLOAT2, "UVMap");
+  BM_data_layer_add_named(source, &source->edata, CD_PROP_INT32, "edge_id");
+  BM_data_layer_add_named(source, &source->pdata, CD_PROP_INT32, "face_id");
+  const int weight = CustomData_get_offset_named(&source->vdata, CD_PROP_FLOAT, "weight");
+  const int color = CustomData_get_offset_named(&source->vdata, CD_PROP_BYTE_COLOR, "color");
+  const int uv = CustomData_get_offset_named(&source->ldata, CD_PROP_FLOAT2, "UVMap");
+  const int edge_id = CustomData_get_offset_named(&source->edata, CD_PROP_INT32, "edge_id");
+  const int face_id = CustomData_get_offset_named(&source->pdata, CD_PROP_INT32, "face_id");
+  const float co[5][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {2, 0, 0}};
+  BMVert *v[5];
+  for (int i = 0; i < 5; ++i) {
+    v[i] = BM_vert_create(source, co[i], nullptr, BM_CREATE_NOP);
+    BM_ELEM_CD_SET_FLOAT(v[i], weight, co[i][1] * 2.0f);
+    auto *rgba = static_cast<unsigned char *>(BM_ELEM_CD_GET_VOID_P(v[i], color));
+    rgba[0] = static_cast<unsigned char>(co[i][1] * 200);
+    rgba[1] = rgba[2] = 0;
+    rgba[3] = 255;
+  }
+  BMVert *quad[4] = {v[0], v[1], v[2], v[3]};
+  BMVert *tri[3] = {v[1], v[4], v[2]};
+  BMFace *q = BM_face_create_verts(source, quad, 4, nullptr, BM_CREATE_NOP, true);
+  BMFace *t = BM_face_create_verts(source, tri, 3, nullptr, BM_CREATE_NOP, true);
+  BM_face_select_set(source, q, true);
+  BM_face_select_set(source, t, true);
+  q->mat_nr = 0;
+  t->mat_nr = 1;
+  for (BMFace *f : {q, t}) {
+    BM_ELEM_CD_SET_INT(f, face_id, 42 + f->mat_nr);
+    BMLoop *l = BM_FACE_FIRST_LOOP(f);
+    for (int j = 0; j < f->len; ++j, l = l->next) {
+      auto *p = static_cast<float *>(BM_ELEM_CD_GET_VOID_P(l, uv));
+      p[0] = l->v->co[0] + 10.0f * f->mat_nr;
+      p[1] = l->v->co[1];
+    }
+  }
+  BMEdge *shared = BM_edge_exists(v[1], v[2]);
+  BM_ELEM_CD_SET_INT(shared, edge_id, 91);
+
+  BMesh *result = BM_mesh_subdivide_connected_parallel(source);
+  EXPECT_NE(result, nullptr);
+  if (result) {
+    const int out_weight = CustomData_get_offset_named(&result->vdata, CD_PROP_FLOAT, "weight");
+    const int out_color = CustomData_get_offset_named(&result->vdata, CD_PROP_BYTE_COLOR, "color");
+    const int out_uv = CustomData_get_offset_named(&result->ldata, CD_PROP_FLOAT2, "UVMap");
+    const int out_edge = CustomData_get_offset_named(&result->edata, CD_PROP_INT32, "edge_id");
+    const int out_face = CustomData_get_offset_named(&result->pdata, CD_PROP_INT32, "face_id");
+    EXPECT_EQ(result->totvert, 12);
+    EXPECT_EQ(result->totface, 8);
+    BMVert *mid = nullptr;
+    BMVert *vert;
+    BMEdge *e;
+    BMFace *f;
+    BMIter iter;
+    BM_ITER_MESH (vert, &iter, result, BM_VERTS_OF_MESH) {
+      EXPECT_FLOAT_EQ(BM_ELEM_CD_GET_FLOAT(vert, out_weight), vert->co[1] * 2.0f);
+      if (vert->co[0] == 1.0f && vert->co[1] == 0.5f) {
+        EXPECT_EQ(mid, nullptr);
+        mid = vert;
+        const auto *rgba = static_cast<const unsigned char *>(
+            BM_ELEM_CD_GET_VOID_P(vert, out_color));
+        EXPECT_EQ(rgba[0], 100);
+        EXPECT_EQ(rgba[3], 255);
+      }
+    }
+    EXPECT_NE(mid, nullptr);
+    int inherited_edges = 0;
+    BM_ITER_MESH (e, &iter, result, BM_EDGES_OF_MESH) {
+      if (BM_ELEM_CD_GET_INT(e, out_edge) == 91) {
+        ++inherited_edges;
+        EXPECT_EQ(BM_edge_face_count(e), 2);
+      }
+    }
+    EXPECT_EQ(inherited_edges, 2);
+    int seam_corners[2] = {};
+    BM_ITER_MESH (f, &iter, result, BM_FACES_OF_MESH) {
+      EXPECT_EQ(BM_ELEM_CD_GET_INT(f, out_face), 42 + f->mat_nr);
+      BMLoop *l = BM_FACE_FIRST_LOOP(f);
+      for (int j = 0; j < f->len; ++j, l = l->next) {
+        const auto *p = static_cast<const float *>(BM_ELEM_CD_GET_VOID_P(l, out_uv));
+        EXPECT_FLOAT_EQ(p[0], l->v->co[0] + 10.0f * f->mat_nr);
+        EXPECT_FLOAT_EQ(p[1], l->v->co[1]);
+        if (l->v == mid && (f->mat_nr == 0 || f->mat_nr == 1)) {
+          ++seam_corners[f->mat_nr];
+        }
+      }
+    }
+    EXPECT_EQ(seam_corners[0], 2);
+    EXPECT_EQ(seam_corners[1], 3);
+    BM_mesh_free(result);
+  }
+  EXPECT_EQ(source->totvert, 5);
+  EXPECT_EQ(source->totface, 2);
   BM_mesh_free(source);
 }
 
