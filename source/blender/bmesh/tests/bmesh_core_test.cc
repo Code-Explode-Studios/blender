@@ -9,6 +9,7 @@
 #include "BKE_gtest_base.hh"
 
 #include "bmesh.hh"
+#include "bmesh_tools.hh"
 
 namespace blender {
 
@@ -46,6 +47,32 @@ TEST_F(BMeshCoreTest, BMVertCreate)
   EXPECT_FALSE(BM_elem_flag_test((BMElem *)bv3, BM_ELEM_SELECT));
   EXPECT_EQ(BM_elem_float_data_get(&bm->vdata, bv3, CD_PROP_FLOAT), 1.5f);
   EXPECT_EQ(BM_mesh_elem_count(bm, BM_VERT), 3);
+  BM_mesh_free(bm);
+}
+
+TEST_F(BMeshCoreTest, DecimateCancelBeforeSetup)
+{
+  BMeshCreateParams params{};
+  params.use_toolflags = true;
+  BMesh *bm = BM_mesh_create(&bm_mesh_allocsize_default, &params);
+  const float coords[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+  BMVert *verts[3];
+  for (int i = 0; i < 3; ++i) {
+    verts[i] = BM_vert_create(bm, coords[i], nullptr, BM_CREATE_NOP);
+  }
+  BM_face_create_verts(bm, verts, 3, nullptr, BM_CREATE_NOP, true);
+  int calls = 0;
+  BM_mesh_decimate_collapse(
+      bm, 0.0f, nullptr, 1.0f, false, -1, 0.0f,
+      [](void *userdata) {
+        ++*static_cast<int *>(userdata);
+        return true;
+      },
+      &calls);
+  EXPECT_EQ(calls, 1);
+  EXPECT_EQ(bm->totvert, 3);
+  EXPECT_EQ(bm->totedge, 3);
+  EXPECT_EQ(bm->totface, 1);
   BM_mesh_free(bm);
 }
 

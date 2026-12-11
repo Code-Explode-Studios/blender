@@ -268,6 +268,7 @@ extern EnumPropertyItem *corner_type_items;
 
 /* *** editmesh_tools.cc *** */
 void MESH_OT_subdivide(wmOperatorType *ot);
+void MESH_OT_subdivide_async(wmOperatorType *ot);
 void MESH_OT_subdivide_edgering(wmOperatorType *ot);
 void MESH_OT_unsubdivide(wmOperatorType *ot);
 void MESH_OT_normals_make_consistent(wmOperatorType *ot);
@@ -317,6 +318,7 @@ void MESH_OT_beautify_fill(wmOperatorType *ot);
 void MESH_OT_quads_convert_to_tris(wmOperatorType *ot);
 void MESH_OT_tris_convert_to_quads(wmOperatorType *ot);
 void MESH_OT_decimate(wmOperatorType *ot);
+void MESH_OT_decimate_async(wmOperatorType *ot);
 void MESH_OT_dissolve_verts(wmOperatorType *ot);
 void MESH_OT_dissolve_edges(wmOperatorType *ot);
 void MESH_OT_dissolve_faces(wmOperatorType *ot);

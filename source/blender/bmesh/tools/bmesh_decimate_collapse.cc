@@ -1296,8 +1296,13 @@ void BM_mesh_decimate_collapse(BMesh *bm,
                                float vweight_factor,
                                const bool do_triangulate,
                                const int symmetry_axis,
-                               const float symmetry_eps)
+                               const float symmetry_eps,
+                               bool (*should_cancel)(void *),
+                               void *cancel_userdata)
 {
+  if (should_cancel && should_cancel(cancel_userdata)) {
+    return;
+  }
   /* edge heap */
   Heap *eheap;
   /* edge index aligned table pointing to the eheap */
@@ -1371,6 +1376,9 @@ void BM_mesh_decimate_collapse(BMesh *bm,
     while ((bm->totface > face_tot_target) && (BLI_heap_is_empty(eheap) == false) &&
            (BLI_heap_top_value(eheap) != COST_INVALID))
     {
+      if (should_cancel && should_cancel(cancel_userdata)) {
+        break;
+      }
       // const float value = BLI_heap_node_value(BLI_heap_top(eheap));
       BMEdge *e = static_cast<BMEdge *>(BLI_heap_pop_min(eheap));
       float optimize_co[3];
@@ -1401,6 +1409,9 @@ void BM_mesh_decimate_collapse(BMesh *bm,
     while ((bm->totface > face_tot_target) && (BLI_heap_is_empty(eheap) == false) &&
            (BLI_heap_top_value(eheap) != COST_INVALID))
     {
+      if (should_cancel && should_cancel(cancel_userdata)) {
+        break;
+      }
       /* NOTE:
        * - `eheap_table[e_index_mirr]` is only removed from the heap at the last moment
        *   since its possible (in theory) for collapsing `e` to remove `e_mirr`.

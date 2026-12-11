@@ -35,3 +35,19 @@ No Windows build or performance test has been executed as part of this initial c
 ## Async operator manual smoke test
 
 Use a disposable file. Select all on a dense grid, invoke the new operator with F3, orbit during processing, and compare against the expected neighbor-mean smoothing. Test a selected subset, isolated vertices, cancellation before completion, and undo/redo. In a second window attempt to change the active mesh while the job runs; a changed snapshot must be rejected. Test shape-key/mirror rejection and window/file closure during processing. Compare 1M and 5M vertex inputs; record snapshot and commit latency separately. No native build or interactive test has been run yet.
+
+## Phase 3: experimental background topology
+
+New F3 operators in Edit Mode: **Subdivide (Async Experimental)** (one cut) and **Decimate (Async Experimental)** (50% ratio by default, entire active mesh selected). They run the existing native topology kernels on a private BMesh copy; the worker also calculates normals and tessellation. Decimation now accepts a cooperative cancellation callback checked before setup and between collapse attempts; ordinary callers retain the original behavior. Subdivision cancellation discards the result but cannot interrupt the subdivision kernel itself. Both preserve the live mesh until a validated main-thread commit. Snapshot, BMesh copy, verification, disposal of old data, dependency-graph refresh and undo can still block.
+
+The first rollout only accepts one Blender window, triangle/quad geometry, no shape keys/mirror/multires/Python BMesh references/independent UV selection, and known fixed-size attribute types. The ordered topology, selection history, material indices, positions and supported custom-data bytes are compared exactly (not via a collision-prone hash). The estimated memory admission limit defaults to 2048 MiB; it is not a hard allocator limit. Existing tools are unchanged. These are active-object-only experiments, not replacements for multi-object Edit Mode. The worker kernels themselves remain mostly serial.
+
+For a higher memory budget or different ratio, invoke from a 3D View context using Python: `bpy.ops.mesh.decimate_async('INVOKE_DEFAULT', ratio=0.25, memory_limit_mb=4096)` or `bpy.ops.mesh.subdivide_async('INVOKE_DEFAULT', memory_limit_mb=4096)`. Do not retain a Python BMesh wrapper. The commands require a suitable 3D View context, not the background CLI.
+
+### Verification checklist
+
+- Build with `-WithTests` and run CTest; `BMeshCoreTest.DecimateCancelBeforeSetup` checks that the new callback can abort before touching topology.
+- On a disposable triangle/quad grid, compare one async subdivision against normal one-cut subdivision (counts, UVs, selection, materials); compare whole-mesh async decimate against normal decimate with the same ratio. Check undo/redo and repeated operations.
+- Escape before and during each operation: no topology may be applied. Subdivision may continue privately until its kernel returns. Verify cancellation and closing the window/file with a running operation.
+- Test unsupported attributes, independent UV selection, n-gons, Python wrappers, and a second window; operators must refuse rather than discard unsupported data. Verify stale results after changes from timers/scripts are rejected.
+- Record snapshot, background kernel, final commit, peak RAM and UI frame latency separately. No desktop compilation or interactive validation has been performed for this patch.

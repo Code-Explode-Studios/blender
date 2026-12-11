@@ -27,6 +27,8 @@ namespace blender {
  * - Vertex normals are maintained while decimating,
  *   although they won't necessarily match the final recalculated normals.
  * - Face normals are not maintained at all.
+ * - Optional cancellation is checked before setup and between collapse attempts.
+ *   The caller owns the partially processed mesh and must discard it if required.
  */
 void BM_mesh_decimate_collapse(BMesh *bm,
                                float factor,
@@ -34,7 +36,9 @@ void BM_mesh_decimate_collapse(BMesh *bm,
                                float vweight_factor,
                                bool do_triangulate,
                                int symmetry_axis,
-                               float symmetry_eps);
+                               float symmetry_eps,
+                               bool (*should_cancel)(void *) = nullptr,
+                               void *cancel_userdata = nullptr);
 
 /**
  * \param tag_only: so we can call this from an operator.
