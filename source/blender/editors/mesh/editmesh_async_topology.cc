@@ -22,6 +22,7 @@
 #include "DNA_scene_types.h"
 
 #include "BKE_context.hh"
+#include "BKE_customdata.hh"
 #include "BKE_editmesh.hh"
 #include "BKE_mesh_types.hh"
 #include "BKE_report.hh"
@@ -186,7 +187,18 @@ static void write_header(SnapshotStream &stream,
                     (BM_ELEM_SELECT | BM_ELEM_HIDDEN | BM_ELEM_SEAM | BM_ELEM_SMOOTH |
                      BM_ELEM_SELECT_UV);
   stream.value(flags);
-  stream.bytes(header.data, size_t(data.totsize));
+  /* Compare actual fixed-size layer values, not allocator padding. */
+  for (int i = 0; i < data.totlayer; ++i) {
+    const CustomDataLayer &layer = data.layers[i];
+    const int size = CustomData_sizeof(layer.type);
+    if (!header.data || layer.offset < 0 || size <= 0 ||
+        size > data.totsize || layer.offset > data.totsize - size)
+    {
+      stream.bytes(nullptr, 1);
+      return;
+    }
+    stream.bytes(static_cast<const char *>(header.data) + layer.offset, size_t(size));
+  }
 }
 
 static bool capture_mesh(BMesh &bm, SnapshotStream &stream)

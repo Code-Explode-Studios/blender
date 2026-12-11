@@ -326,10 +326,24 @@ TEST_F(BMeshCoreTest, ConnectedSubdivisionWeldedMixedFaces)
 TEST_F(BMeshCoreTest, ConnectedSubdivisionLargeGrid)
 {
   BMesh *source = make_decimate_grid(64);
+  BM_data_layer_add_named(source, &source->vdata, CD_PROP_FLOAT, "linear");
+  BM_data_layer_add_named(source, &source->ldata, CD_PROP_FLOAT2, "UVMap");
+  const int linear = CustomData_get_offset_named(&source->vdata, CD_PROP_FLOAT, "linear");
+  const int uv = CustomData_get_offset_named(&source->ldata, CD_PROP_FLOAT2, "UVMap");
   BMIter iter;
+  BMVert *v;
   BMFace *f;
+  BM_ITER_MESH (v, &iter, source, BM_VERTS_OF_MESH) {
+    BM_ELEM_CD_SET_FLOAT(v, linear, v->co[0] + v->co[1]);
+  }
   BM_ITER_MESH (f, &iter, source, BM_FACES_OF_MESH) {
     BM_face_select_set(source, f, true);
+    BMLoop *l = BM_FACE_FIRST_LOOP(f);
+    for (int j = 0; j < f->len; ++j, l = l->next) {
+      auto *p = static_cast<float *>(BM_ELEM_CD_GET_VOID_P(l, uv));
+      p[0] = l->v->co[0];
+      p[1] = l->v->co[1];
+    }
   }
   const int verts = source->totvert;
   const int edges = source->totedge;
@@ -353,6 +367,19 @@ TEST_F(BMeshCoreTest, ConnectedSubdivisionLargeGrid)
       }
     }
     EXPECT_EQ(boundary, 8 * (64 - 1));
+    const int out_linear = CustomData_get_offset_named(&result->vdata, CD_PROP_FLOAT, "linear");
+    const int out_uv = CustomData_get_offset_named(&result->ldata, CD_PROP_FLOAT2, "UVMap");
+    BM_ITER_MESH (v, &iter, result, BM_VERTS_OF_MESH) {
+      EXPECT_FLOAT_EQ(BM_ELEM_CD_GET_FLOAT(v, out_linear), v->co[0] + v->co[1]);
+    }
+    BM_ITER_MESH (f, &iter, result, BM_FACES_OF_MESH) {
+      BMLoop *l = BM_FACE_FIRST_LOOP(f);
+      for (int j = 0; j < f->len; ++j, l = l->next) {
+        const auto *p = static_cast<const float *>(BM_ELEM_CD_GET_VOID_P(l, out_uv));
+        EXPECT_FLOAT_EQ(p[0], l->v->co[0]);
+        EXPECT_FLOAT_EQ(p[1], l->v->co[1]);
+      }
+    }
     BM_mesh_free(result);
   }
   EXPECT_EQ(source->totvert, verts);
