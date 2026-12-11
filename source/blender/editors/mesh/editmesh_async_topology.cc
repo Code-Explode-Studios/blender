@@ -130,7 +130,7 @@ static bool supported_customdata(const CustomData &data)
 static bool supported_mesh(const Object &object, const Mesh &mesh, const BMesh &bm)
 {
   if (mesh.key || int(mesh.symmetry) != 0 || bm.py_handle || bm.uv_select_sync_valid ||
-      bm.shapenr != 0 || bm.errorstack.first)
+      bm.shapenr != 0 || bm.errorstack.first())
   {
     return false;
   }
@@ -349,7 +349,7 @@ static wmOperatorStatus topology_start(bContext *C, wmOperator *op, const Topolo
 {
   Object *object = CTX_data_edit_object(C);
   wmWindowManager *wm = CTX_wm_manager(C);
-  if (!object || !wm || !CTX_wm_window(C) || wm->windows.first != wm->windows.last) {
+  if (!object || !wm || !CTX_wm_window(C) || wm->windows.first() != wm->windows.last()) {
     BKE_report(op->reports, RPT_WARNING, "Async topology currently requires one Blender window");
     return OPERATOR_CANCELLED;
   }
@@ -373,6 +373,10 @@ static wmOperatorStatus topology_start(bContext *C, wmOperator *op, const Topolo
   }
 
   const uint64_t elements = uint64_t(bm->totvert) + bm->totedge + bm->totloop + bm->totface;
+  if (elements > 20000000) {
+    BKE_report(op->reports, RPT_WARNING, "Async topology exceeds its element admission limit");
+    return OPERATOR_CANCELLED;
+  }
   const uint64_t custom = uint64_t(bm->totvert) * bm->vdata.totsize +
                           uint64_t(bm->totedge) * bm->edata.totsize +
                           uint64_t(bm->totface) * bm->pdata.totsize +
@@ -382,7 +386,7 @@ static wmOperatorStatus topology_start(bContext *C, wmOperator *op, const Topolo
    * This is deliberately approximate and does not include all Blender memory. */
   const uint64_t estimate = multiplier * (elements * 192 + custom);
   const uint64_t budget = uint64_t(RNA_int_get(op->ptr, "memory_limit_mb")) * mib;
-  if (elements > 20000000 || estimate > budget) {
+  if (estimate > budget) {
     BKE_report(op->reports, RPT_WARNING, "Async topology exceeds its estimated working memory budget");
     return OPERATOR_CANCELLED;
   }
@@ -471,7 +475,7 @@ static wmOperatorStatus topology_modal(bContext *C, wmOperator *op, const wmEven
   BMEditMesh *em = nullptr;
   bool valid = false;
   if (object && object->id.session_uid == job.object_uid && ED_operator_editmesh(C) &&
-      job.wm->windows.first == job.wm->windows.last)
+      job.wm->windows.first() == job.wm->windows.last())
   {
     mesh = id_cast<Mesh *>(object->data);
     em = BKE_editmesh_from_object(object);
