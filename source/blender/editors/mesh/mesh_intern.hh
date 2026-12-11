@@ -272,6 +272,7 @@ void MESH_OT_subdivide_edgering(wmOperatorType *ot);
 void MESH_OT_unsubdivide(wmOperatorType *ot);
 void MESH_OT_normals_make_consistent(wmOperatorType *ot);
 void MESH_OT_vertices_smooth(wmOperatorType *ot);
+void MESH_OT_vertices_smooth_async(wmOperatorType *ot);
 void MESH_OT_vertices_smooth_laplacian(wmOperatorType *ot);
 void MESH_OT_vert_connect(wmOperatorType *ot);
 void MESH_OT_vert_connect_path(wmOperatorType *ot);

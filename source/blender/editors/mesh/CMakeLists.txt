@@ -18,6 +18,7 @@ set(SRC
   editmesh_add.cc
   editmesh_add_gizmo.cc
   editmesh_attribute.cc
+  editmesh_async_smooth.cc
   editmesh_automerge.cc
   editmesh_bevel.cc
   editmesh_bisect.cc

@@ -128,6 +128,7 @@ void ED_operatortypes_mesh()
   WM_operatortype_append(MESH_OT_mark_freestyle_edge);
 #endif
   WM_operatortype_append(MESH_OT_vertices_smooth);
+  WM_operatortype_append(MESH_OT_vertices_smooth_async);
   WM_operatortype_append(MESH_OT_vertices_smooth_laplacian);
   WM_operatortype_append(MESH_OT_flip_normals);
   WM_operatortype_append(MESH_OT_rip);
