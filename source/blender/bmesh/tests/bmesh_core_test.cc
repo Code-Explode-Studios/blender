@@ -185,4 +185,53 @@ TEST_F(BMeshCoreTest, LargeMeshIndexAndBeautyTessellation)
   BM_mesh_free(bm);
 }
 
+TEST_F(BMeshCoreTest, ParallelIslandsSubdivision)
+{
+  BMeshCreateParams params{};
+  params.use_toolflags = true;
+  BMesh *source = BM_mesh_create(&bm_mesh_allocsize_default, &params);
+  for (int island = 0; island < 2; ++island) {
+    const float x = float(island * 10);
+    const float coords[4][3] = {{x, 0, 0}, {x + 1, 0, 0}, {x + 1, 1, 0}, {x, 1, 0}};
+    BMVert *v[4];
+    for (int i = 0; i < 4; ++i) {
+      v[i] = BM_vert_create(source, coords[i], nullptr, BM_CREATE_NOP);
+    }
+    BMFace *f = BM_face_create_verts(source, v, 4, nullptr, BM_CREATE_NOP, true);
+    f->mat_nr = short(island);
+    BM_face_select_set(source, f, true);
+  }
+  BM_mesh_normals_update(source);
+  int partitions = 0;
+  BMesh *result = BM_mesh_subdivide_islands_parallel(source, nullptr, nullptr, &partitions);
+  EXPECT_EQ(source->totvert, 8);
+  EXPECT_EQ(source->totface, 2);
+  EXPECT_EQ(partitions, 2);
+  EXPECT_NE(result, nullptr);
+  if (result) {
+    EXPECT_EQ(result->totvert, 18);
+    EXPECT_EQ(result->totface, 8);
+    EXPECT_TRUE(BM_mesh_is_valid(result));
+    BMIter iter;
+    BMFace *f;
+    int materials[2] = {};
+    BM_ITER_MESH (f, &iter, result, BM_FACES_OF_MESH) {
+      if (f->mat_nr == 0 || f->mat_nr == 1) {
+        ++materials[f->mat_nr];
+      }
+    }
+    EXPECT_EQ(materials[0], 4);
+    EXPECT_EQ(materials[1], 4);
+    BM_mesh_free(result);
+  }
+  BMesh *cancelled = BM_mesh_subdivide_islands_parallel(
+      source, [](void *) { return true; }, nullptr, &partitions);
+  EXPECT_EQ(cancelled, nullptr);
+  EXPECT_EQ(partitions, 0);
+  if (cancelled) {
+    BM_mesh_free(cancelled);
+  }
+  BM_mesh_free(source);
+}
+
 }  // namespace blender

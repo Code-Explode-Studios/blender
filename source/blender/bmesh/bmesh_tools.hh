@@ -23,5 +23,6 @@
 #include "tools/bmesh_path_region_uv.hh"  // IWYU pragma: export
 #include "tools/bmesh_path_uv.hh"         // IWYU pragma: export
 #include "tools/bmesh_region_match.hh"    // IWYU pragma: export
+#include "tools/bmesh_parallel_islands.hh" // IWYU pragma: export
 #include "tools/bmesh_separate.hh"        // IWYU pragma: export
 #include "tools/bmesh_triangulate.hh"     // IWYU pragma: export
