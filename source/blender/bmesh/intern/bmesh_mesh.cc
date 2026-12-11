@@ -15,6 +15,7 @@
 #include "BLI_listbase.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_vector_c.hh"
+#include "BLI_task.hh"
 
 #include "BKE_customdata.hh"
 #include "BKE_mesh.hh"
@@ -350,74 +351,94 @@ void BM_mesh_elem_index_ensure_ex(BMesh *bm, const char htype, int elem_offset[4
     }
   }
 
-  if (htype & BM_VERT) {
-    if ((bm->elem_index_dirty & BM_VERT) || (elem_offset && elem_offset[0])) {
-      BMIter iter;
-      BMElem *ele;
+  {
+    /* The three pools have disjoint element headers. Keep face/loop numbering in
+     * iteration order, but overlap independent pool walks on large meshes.
+     * The caller must still own the BMesh exclusively; publish dirty flags only
+     * after every task has joined. No additional mesh-sized buffers are needed. */
+    const int64_t work = int64_t(bm->totvert) + bm->totedge + bm->totloop + bm->totface;
+    const char needed = bm->elem_index_dirty & htype;
+    const int passes = int(bool(needed & BM_VERT)) + int(bool(needed & BM_EDGE)) +
+                       int(bool(needed & (BM_FACE | BM_LOOP)));
+    const bool use_threading = elem_offset == nullptr && passes > 1 && work >= 262144;
 
-      int index = elem_offset ? elem_offset[0] : 0;
-      BM_ITER_MESH (ele, &iter, bm, BM_VERTS_OF_MESH) {
-        BM_elem_index_set(ele, index++); /* set_ok */
-      }
-      BLI_assert(elem_offset || index == bm->totvert);
-    }
-    else {
-      // printf("%s: skipping vert index calc!\n", __func__);
-    }
-  }
+    const auto update_verts = [&]() {
+      if (htype & BM_VERT) {
+        if ((bm->elem_index_dirty & BM_VERT) || (elem_offset && elem_offset[0])) {
+          BMIter iter;
+          BMElem *ele;
 
-  if (htype & BM_EDGE) {
-    if ((bm->elem_index_dirty & BM_EDGE) || (elem_offset && elem_offset[1])) {
-      BMIter iter;
-      BMElem *ele;
-
-      int index = elem_offset ? elem_offset[1] : 0;
-      BM_ITER_MESH (ele, &iter, bm, BM_EDGES_OF_MESH) {
-        BM_elem_index_set(ele, index++); /* set_ok */
-      }
-      BLI_assert(elem_offset || index == bm->totedge);
-    }
-    else {
-      // printf("%s: skipping edge index calc!\n", __func__);
-    }
-  }
-
-  if (htype & (BM_FACE | BM_LOOP)) {
-    if ((bm->elem_index_dirty & (BM_FACE | BM_LOOP)) ||
-        (elem_offset && (elem_offset[2] || elem_offset[3])))
-    {
-      BMIter iter;
-      BMElem *ele;
-
-      const bool update_face = (htype & BM_FACE) && (bm->elem_index_dirty & BM_FACE);
-      const bool update_loop = (htype & BM_LOOP) && (bm->elem_index_dirty & BM_LOOP);
-
-      int index_loop = elem_offset ? elem_offset[2] : 0;
-      int index = elem_offset ? elem_offset[3] : 0;
-
-      BM_ITER_MESH (ele, &iter, bm, BM_FACES_OF_MESH) {
-        if (update_face) {
-          BM_elem_index_set(ele, index++); /* set_ok */
+          int index = elem_offset ? elem_offset[0] : 0;
+          BM_ITER_MESH (ele, &iter, bm, BM_VERTS_OF_MESH) {
+            BM_elem_index_set(ele, index++); /* set_ok */
+          }
+          BLI_assert(elem_offset || index == bm->totvert);
         }
-
-        if (update_loop) {
-          BMLoop *l_iter, *l_first;
-
-          l_iter = l_first = BM_FACE_FIRST_LOOP((BMFace *)ele);
-          do {
-            BM_elem_index_set(l_iter, index_loop++); /* set_ok */
-          } while ((l_iter = l_iter->next) != l_first);
+        else {
+          // printf("%s: skipping vert index calc!\n", __func__);
         }
       }
+    };
 
-      BLI_assert(elem_offset || !update_face || index == bm->totface);
-      if (update_loop) {
-        BLI_assert(elem_offset || !update_loop || index_loop == bm->totloop);
+    const auto update_edges = [&]() {
+      if (htype & BM_EDGE) {
+        if ((bm->elem_index_dirty & BM_EDGE) || (elem_offset && elem_offset[1])) {
+          BMIter iter;
+          BMElem *ele;
+
+          int index = elem_offset ? elem_offset[1] : 0;
+          BM_ITER_MESH (ele, &iter, bm, BM_EDGES_OF_MESH) {
+            BM_elem_index_set(ele, index++); /* set_ok */
+          }
+          BLI_assert(elem_offset || index == bm->totedge);
+        }
+        else {
+          // printf("%s: skipping edge index calc!\n", __func__);
+        }
       }
-    }
-    else {
-      // printf("%s: skipping face/loop index calc!\n", __func__);
-    }
+    };
+
+    const auto update_faces_and_loops = [&]() {
+      if (htype & (BM_FACE | BM_LOOP)) {
+        if ((bm->elem_index_dirty & (BM_FACE | BM_LOOP)) ||
+            (elem_offset && (elem_offset[2] || elem_offset[3])))
+        {
+          BMIter iter;
+          BMElem *ele;
+
+          const bool update_face = (htype & BM_FACE) && (bm->elem_index_dirty & BM_FACE);
+          const bool update_loop = (htype & BM_LOOP) && (bm->elem_index_dirty & BM_LOOP);
+
+          int index_loop = elem_offset ? elem_offset[2] : 0;
+          int index = elem_offset ? elem_offset[3] : 0;
+
+          BM_ITER_MESH (ele, &iter, bm, BM_FACES_OF_MESH) {
+            if (update_face) {
+              BM_elem_index_set(ele, index++); /* set_ok */
+            }
+
+            if (update_loop) {
+              BMLoop *l_iter, *l_first;
+
+              l_iter = l_first = BM_FACE_FIRST_LOOP((BMFace *)ele);
+              do {
+                BM_elem_index_set(l_iter, index_loop++); /* set_ok */
+              } while ((l_iter = l_iter->next) != l_first);
+            }
+          }
+
+          BLI_assert(elem_offset || !update_face || index == bm->totface);
+          if (update_loop) {
+            BLI_assert(elem_offset || !update_loop || index_loop == bm->totloop);
+          }
+        }
+        else {
+          // printf("%s: skipping face/loop index calc!\n", __func__);
+        }
+      }
+    };
+
+    threading::parallel_invoke(use_threading, update_verts, update_edges, update_faces_and_loops);
   }
 
 finally:

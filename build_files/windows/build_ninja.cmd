@@ -2,7 +2,11 @@ if "%NOBUILD%"=="1" goto EOF
 set HAS_ERROR=
 cd %BUILD_DIR%
 echo %TIME% > buildtime.txt
-ninja install
+if defined BLENDER_BUILD_JOBS (
+  ninja -j %BLENDER_BUILD_JOBS% install
+) else (
+  ninja install
+)
 if errorlevel 1 (
 		set HAS_ERROR=1
 	)

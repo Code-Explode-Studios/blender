@@ -534,8 +534,56 @@ static int bmesh_calc_tessellation_for_face_beauty(std::array<BMLoop *, 3> *loop
   }
 }
 
+struct BeautyTessellationTLS {
+  MemArena *arena;
+  Heap *heap;
+};
+
+static void bmesh_calc_tessellation_beauty_fn(void *userdata,
+                                             MempoolIterData *mp_f,
+                                             const TaskParallelTLS *tls)
+{
+  auto *scratch = static_cast<BeautyTessellationTLS *>(tls->userdata_chunk);
+  auto *looptris = static_cast<std::array<BMLoop *, 3> *>(userdata);
+  auto *face = reinterpret_cast<BMFace *>(mp_f);
+  BLI_assert(face->len >= 3);
+  /* Match the standard tessellation path: each face owns its triangle range. */
+  const int offset = BM_elem_index_get(BM_FACE_FIRST_LOOP(face)) -
+                     2 * BM_elem_index_get(face);
+  const int count = bmesh_calc_tessellation_for_face_beauty(
+      looptris + offset, face, &scratch->arena, &scratch->heap);
+  BLI_assert(count == face->len - 2);
+  UNUSED_VARS_NDEBUG(count);
+}
+
+static void bmesh_calc_tessellation_beauty_free(const void * /*userdata*/, void *tls_v)
+{
+  auto *scratch = static_cast<BeautyTessellationTLS *>(tls_v);
+  if (scratch->arena) {
+    BLI_memarena_free(scratch->arena);
+  }
+  if (scratch->heap) {
+    BLI_heap_free(scratch->heap, nullptr);
+  }
+}
+
 void BM_mesh_calc_tessellation_beauty(BMesh *bm, MutableSpan<std::array<BMLoop *, 3>> looptris)
 {
+  if (bm->totface >= BM_FACE_TESSELLATE_THREADED_LIMIT) {
+    /* Index generation is a barrier; workers only read topology and write
+     * disjoint output ranges. Each worker owns its arena and heap. */
+    BM_mesh_elem_index_ensure(bm, BM_LOOP | BM_FACE);
+    BeautyTessellationTLS scratch = {nullptr, nullptr};
+    TaskParallelSettings settings;
+    BLI_parallel_mempool_settings_defaults(&settings);
+    settings.userdata_chunk = &scratch;
+    settings.userdata_chunk_size = sizeof(scratch);
+    settings.func_free = bmesh_calc_tessellation_beauty_free;
+    BM_iter_parallel(bm, BM_FACES_OF_MESH, bmesh_calc_tessellation_beauty_fn,
+                     looptris.data(), &settings);
+    return;
+  }
+
 #ifndef NDEBUG
   const int looptris_tot = poly_to_tri_count(bm->totface, bm->totloop);
 #endif
