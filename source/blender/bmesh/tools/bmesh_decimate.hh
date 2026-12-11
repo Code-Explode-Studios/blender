@@ -29,6 +29,7 @@ namespace blender {
  * - Face normals are not maintained at all.
  * - Optional cancellation is checked before setup and between collapse attempts.
  *   The caller owns the partially processed mesh and must discard it if required.
+ * - Disable use_parallel_setup to exercise the original serial setup for comparisons.
  */
 void BM_mesh_decimate_collapse(BMesh *bm,
                                float factor,
@@ -38,7 +39,8 @@ void BM_mesh_decimate_collapse(BMesh *bm,
                                int symmetry_axis,
                                float symmetry_eps,
                                bool (*should_cancel)(void *) = nullptr,
-                               void *cancel_userdata = nullptr);
+                               void *cancel_userdata = nullptr,
+                               bool use_parallel_setup = true);
 
 /**
  * \param tag_only: so we can call this from an operator.

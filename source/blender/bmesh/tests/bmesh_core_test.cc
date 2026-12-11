@@ -5,6 +5,7 @@
 #include "testing/testing.h"
 
 #include "BLI_math_vector_c.hh"
+#include "BLI_array.hh"
 
 #include "BKE_gtest_base.hh"
 
@@ -73,6 +74,114 @@ TEST_F(BMeshCoreTest, DecimateCancelBeforeSetup)
   EXPECT_EQ(bm->totvert, 3);
   EXPECT_EQ(bm->totedge, 3);
   EXPECT_EQ(bm->totface, 1);
+  BM_mesh_free(bm);
+}
+
+/* Enough faces/edges to enter the parallel setup path. Non-flat coordinates
+ * exercise both quadric and topology costs without random input. */
+static BMesh *make_decimate_grid(const int side)
+{
+  BMeshCreateParams params{};
+  params.use_toolflags = true;
+  BMesh *bm = BM_mesh_create(&bm_mesh_allocsize_default, &params);
+  Array<BMVert *> verts(side * side);
+  for (int y = 0; y < side; ++y) {
+    for (int x = 0; x < side; ++x) {
+      const float co[3] = {float(x), float(y), float((x * y) % 11) * 0.04f};
+      verts[y * side + x] = BM_vert_create(bm, co, nullptr, BM_CREATE_NOP);
+    }
+  }
+  for (int y = 0; y < side - 1; ++y) {
+    for (int x = 0; x < side - 1; ++x) {
+      const int i = y * side + x;
+      BMVert *a[3] = {verts[i], verts[i + 1], verts[i + side + 1]};
+      BMVert *b[3] = {verts[i], verts[i + side + 1], verts[i + side]};
+      BM_face_create_verts(bm, a, 3, nullptr, BM_CREATE_NOP, true);
+      BM_face_create_verts(bm, b, 3, nullptr, BM_CREATE_NOP, true);
+    }
+  }
+  BM_mesh_normals_update(bm);
+  BM_mesh_elem_index_ensure(bm, BM_ALL);
+  return bm;
+}
+
+TEST_F(BMeshCoreTest, DecimateParallelSetupMatchesSerial)
+{
+  BMesh *serial = make_decimate_grid(64);
+  BMesh *parallel = BM_mesh_copy(serial);
+  BM_mesh_decimate_collapse(serial, 0.8f, nullptr, 1.0f, false, -1, 0.0f,
+                            nullptr, nullptr, false);
+  BM_mesh_decimate_collapse(parallel, 0.8f, nullptr, 1.0f, false, -1, 0.0f,
+                            nullptr, nullptr, true);
+  EXPECT_EQ(serial->totvert, parallel->totvert);
+  EXPECT_EQ(serial->totedge, parallel->totedge);
+  EXPECT_EQ(serial->totface, parallel->totface);
+  EXPECT_EQ(serial->totloop, parallel->totloop);
+  BM_mesh_elem_index_ensure(serial, BM_ALL);
+  BM_mesh_elem_index_ensure(parallel, BM_ALL);
+  BMIter a_iter, b_iter;
+  BMVert *a = static_cast<BMVert *>(BM_iter_new(&a_iter, serial, BM_VERTS_OF_MESH, nullptr));
+  BMVert *b = static_cast<BMVert *>(BM_iter_new(&b_iter, parallel, BM_VERTS_OF_MESH, nullptr));
+  while (a && b) {
+    for (int axis = 0; axis < 3; ++axis) {
+      EXPECT_EQ(a->co[axis], b->co[axis]);
+    }
+    a = static_cast<BMVert *>(BM_iter_step(&a_iter));
+    b = static_cast<BMVert *>(BM_iter_step(&b_iter));
+  }
+  EXPECT_EQ(a, nullptr);
+  EXPECT_EQ(b, nullptr);
+  BMFace *fa = static_cast<BMFace *>(BM_iter_new(&a_iter, serial, BM_FACES_OF_MESH, nullptr));
+  BMFace *fb = static_cast<BMFace *>(BM_iter_new(&b_iter, parallel, BM_FACES_OF_MESH, nullptr));
+  while (fa && fb) {
+    EXPECT_EQ(fa->len, fb->len);
+    if (fa->len == fb->len) {
+      BMLoop *la = BM_FACE_FIRST_LOOP(fa);
+      BMLoop *lb = BM_FACE_FIRST_LOOP(fb);
+      for (int j = 0; j < fa->len; ++j) {
+        EXPECT_EQ(BM_elem_index_get(la->v), BM_elem_index_get(lb->v));
+        la = la->next;
+        lb = lb->next;
+      }
+    }
+    fa = static_cast<BMFace *>(BM_iter_step(&a_iter));
+    fb = static_cast<BMFace *>(BM_iter_step(&b_iter));
+  }
+  EXPECT_EQ(fa, nullptr);
+  EXPECT_EQ(fb, nullptr);
+  BM_mesh_free(serial);
+  BM_mesh_free(parallel);
+}
+
+TEST_F(BMeshCoreTest, LargeMeshIndexAndBeautyTessellation)
+{
+  BMesh *bm = make_decimate_grid(256);
+  bm->elem_index_dirty |= BM_ALL;
+  BM_mesh_elem_index_ensure(bm, BM_ALL);
+  EXPECT_EQ(bm->elem_index_dirty & BM_ALL, 0);
+  BMIter iter;
+  BMVert *v;
+  BMEdge *e;
+  BMFace *f;
+  int i;
+  BM_ITER_MESH_INDEX (v, &iter, bm, BM_VERTS_OF_MESH, i) {
+    EXPECT_EQ(BM_elem_index_get(v), i);
+  }
+  BM_ITER_MESH_INDEX (e, &iter, bm, BM_EDGES_OF_MESH, i) {
+    EXPECT_EQ(BM_elem_index_get(e), i);
+  }
+  Array<std::array<BMLoop *, 3>> tris(bm->totloop - 2 * bm->totface);
+  BM_mesh_calc_tessellation_beauty(bm, tris);
+  int loop_index = 0;
+  BM_ITER_MESH_INDEX (f, &iter, bm, BM_FACES_OF_MESH, i) {
+    EXPECT_EQ(BM_elem_index_get(f), i);
+    BMLoop *l = BM_FACE_FIRST_LOOP(f);
+    for (int j = 0; j < 3; ++j) {
+      EXPECT_EQ(BM_elem_index_get(l), loop_index++);
+      EXPECT_EQ(tris[i][j], l);
+      l = l->next;
+    }
+  }
   BM_mesh_free(bm);
 }
 

@@ -30,6 +30,7 @@
 #include "bmesh_decimate.hh" /* own include */
 
 #include "../intern/bmesh_structure.hh"
+#include "../intern/bmesh_iterators_parallel.hh"
 
 #define USE_SYMMETRY
 #ifdef USE_SYMMETRY
@@ -59,6 +60,11 @@ namespace blender {
 #define OPTIMIZE_EPS 1e-8
 #define COST_INVALID FLT_MAX
 
+/* Bound additional scratch independently of mesh size. Fall back to the
+ * original streaming passes on very large meshes or low-memory builds. */
+constexpr int parallel_setup_min_elements = 4096;
+constexpr int64_t parallel_setup_scratch_limit = 64 * 1024 * 1024;
+
 enum CD_UseFlag {
   CD_DO_VERT = (1 << 0),
   CD_DO_EDGE = (1 << 1),
@@ -69,30 +75,52 @@ ENUM_OPERATORS(CD_UseFlag)
 /* BMesh Helper Functions
  * ********************** */
 
+static Quadric bm_decim_face_quadric(BMFace *f)
+{
+  float center[3];
+  double plane_db[4];
+  Quadric q;
+  BM_face_calc_center_median(f, center);
+  copy_v3db_v3fl(plane_db, f->no);
+  plane_db[3] = -dot_v3db_v3fl(plane_db, center);
+  BLI_quadric_from_plane(&q, plane_db);
+  return q;
+}
+
+static void bm_decim_face_quadric_cb(void *userdata,
+                                    MempoolIterData *mp_f,
+                                    const TaskParallelTLS * /*tls*/)
+{
+  auto *f = reinterpret_cast<BMFace *>(mp_f);
+  auto *quadrics = static_cast<Quadric *>(userdata);
+  quadrics[BM_elem_index_get(f)] = bm_decim_face_quadric(f);
+}
+
 /**
  * \param vquadrics: must be calloc'd
  */
-static void bm_decim_build_quadrics(BMesh *bm, Quadric *vquadrics)
+static void bm_decim_build_quadrics(BMesh *bm, Quadric *vquadrics, bool use_parallel_setup)
 {
   BMIter iter;
   BMFace *f;
   BMEdge *e;
 
+  const bool parallel = use_parallel_setup && bm->totface >= parallel_setup_min_elements &&
+                        int64_t(bm->totface) * sizeof(Quadric) <= parallel_setup_scratch_limit;
+  Array<Quadric> face_quadrics(parallel ? bm->totface : 0);
+  if (parallel) {
+    BM_mesh_elem_index_ensure(bm, BM_FACE);
+    TaskParallelSettings settings;
+    BLI_parallel_mempool_settings_defaults(&settings);
+    BM_iter_parallel(bm, BM_FACES_OF_MESH, bm_decim_face_quadric_cb, face_quadrics.data(), &settings);
+  }
+
+  /* Scatter into shared vertex quadrics in the original face order. This
+   * retains the exact floating-point accumulation order and avoids atomics. */
   BM_ITER_MESH (f, &iter, bm, BM_FACES_OF_MESH) {
-    BMLoop *l_first;
-    BMLoop *l_iter;
-
-    float center[3];
-    double plane_db[4];
-    Quadric q;
-
-    BM_face_calc_center_median(f, center);
-    copy_v3db_v3fl(plane_db, f->no);
-    plane_db[3] = -dot_v3db_v3fl(plane_db, center);
-
-    BLI_quadric_from_plane(&q, plane_db);
-
-    l_iter = l_first = BM_FACE_FIRST_LOOP(f);
+    const Quadric q = parallel ? face_quadrics[BM_elem_index_get(f)] : bm_decim_face_quadric(f);
+    BMLoop *l_first = BM_FACE_FIRST_LOOP(f);
+    BMLoop *l_iter = l_first;
     do {
       BLI_quadric_add_qu_qu(&vquadrics[BM_elem_index_get(l_iter->v)], &q);
     } while ((l_iter = l_iter->next) != l_first);
@@ -230,19 +258,18 @@ static float bm_decim_build_edge_cost_single__topology(BMEdge *e)
 
 #endif /* USE_TOPOLOGY_FALLBACK */
 
-static void bm_decim_build_edge_cost_single(BMEdge *e,
-                                            const Quadric *vquadrics,
-                                            const float *vweights,
-                                            const float vweight_factor,
-                                            Heap *eheap,
-                                            HeapNode **eheap_table)
+static bool bm_decim_calculate_edge_cost(BMEdge *e,
+                                         const Quadric *vquadrics,
+                                         const float *vweights,
+                                         const float vweight_factor,
+                                         float &r_cost)
 {
   float cost;
 
   if (vweights && ((vweights[BM_elem_index_get(e->v1)] == 0.0f) ||
                    (vweights[BM_elem_index_get(e->v2)] == 0.0f))) [[unlikely]]
   {
-    goto clear;
+    return false;
   }
 
   /* Check we can collapse, some edges we better not touch. */
@@ -252,7 +279,7 @@ static void bm_decim_build_edge_cost_single(BMEdge *e,
     }
     else {
       /* Only collapse triangles. */
-      goto clear;
+      return false;
     }
   }
   else if (BM_edge_is_manifold(e)) {
@@ -261,11 +288,11 @@ static void bm_decim_build_edge_cost_single(BMEdge *e,
     }
     else {
       /* Only collapse triangles. */
-      goto clear;
+      return false;
     }
   }
   else {
-    goto clear;
+    return false;
   }
   /* End sanity check. */
 
@@ -318,14 +345,28 @@ static void bm_decim_build_edge_cost_single(BMEdge *e,
     }
   }
 
-  BLI_heap_insert_or_update(eheap, &eheap_table[BM_elem_index_get(e)], cost, e);
-  return;
+  r_cost = cost;
+  return true;
+}
 
-clear:
-  if (eheap_table[BM_elem_index_get(e)]) {
-    BLI_heap_remove(eheap, eheap_table[BM_elem_index_get(e)]);
+static void bm_decim_build_edge_cost_single(BMEdge *e,
+                                            const Quadric *vquadrics,
+                                            const float *vweights,
+                                            const float vweight_factor,
+                                            Heap *eheap,
+                                            HeapNode **eheap_table)
+{
+  float cost;
+  const int index = BM_elem_index_get(e);
+  if (bm_decim_calculate_edge_cost(e, vquadrics, vweights, vweight_factor, cost)) {
+    BLI_heap_insert_or_update(eheap, &eheap_table[index], cost, e);
   }
-  eheap_table[BM_elem_index_get(e)] = nullptr;
+  else {
+    if (eheap_table[index]) {
+      BLI_heap_remove(eheap, eheap_table[index]);
+    }
+    eheap_table[index] = nullptr;
+  }
 }
 
 /* use this for degenerate cases - add back to the heap with an invalid cost,
@@ -336,22 +377,67 @@ static void bm_decim_invalid_edge_cost_single(BMEdge *e, Heap *eheap, HeapNode *
   eheap_table[BM_elem_index_get(e)] = BLI_heap_insert(eheap, COST_INVALID, e);
 }
 
+struct InitialEdgeCost {
+  float cost = 0.0f;
+  bool valid = false;
+};
+
+struct InitialEdgeCostData {
+  const Quadric *quadrics;
+  const float *weights;
+  float weight_factor;
+  InitialEdgeCost *costs;
+};
+
+static void bm_decim_initial_edge_cost_cb(void *userdata,
+                                         MempoolIterData *mp_e,
+                                         const TaskParallelTLS * /*tls*/)
+{
+  auto &data = *static_cast<InitialEdgeCostData *>(userdata);
+  auto *edge = reinterpret_cast<BMEdge *>(mp_e);
+  InitialEdgeCost &item = data.costs[BM_elem_index_get(edge)];
+  item.valid = bm_decim_calculate_edge_cost(
+      edge, data.quadrics, data.weights, data.weight_factor, item.cost);
+}
+
 static void bm_decim_build_edge_cost(BMesh *bm,
                                      const Quadric *vquadrics,
                                      const float *vweights,
                                      const float vweight_factor,
                                      Heap *eheap,
-                                     HeapNode **eheap_table)
+                                     HeapNode **eheap_table,
+                                     const bool use_parallel_setup)
 {
   BMIter iter;
   BMEdge *e;
   uint i;
 
-  BM_ITER_MESH_INDEX (e, &iter, bm, BM_EDGES_OF_MESH, i) {
-    BM_elem_index_set(e, i); /* set_inline */
-    /* keep sanity check happy */
-    eheap_table[i] = nullptr;
-    bm_decim_build_edge_cost_single(e, vquadrics, vweights, vweight_factor, eheap, eheap_table);
+  if (use_parallel_setup && bm->totedge >= parallel_setup_min_elements &&
+      int64_t(bm->totedge) * sizeof(InitialEdgeCost) <= parallel_setup_scratch_limit)
+  {
+    BM_mesh_elem_index_ensure(bm, BM_EDGE);
+    Array<InitialEdgeCost> costs(bm->totedge);
+    InitialEdgeCostData data{vquadrics, vweights, vweight_factor, costs.data()};
+    TaskParallelSettings settings;
+    BLI_parallel_mempool_settings_defaults(&settings);
+    BM_iter_parallel(bm, BM_EDGES_OF_MESH, bm_decim_initial_edge_cost_cb, &data, &settings);
+
+    /* Preserve heap insertion order (including equal-cost edges). Heap mutation
+     * and all later topology changes remain exclusively owned by the caller. */
+    BM_ITER_MESH_INDEX (e, &iter, bm, BM_EDGES_OF_MESH, i) {
+      BLI_assert(BM_elem_index_get(e) == int(i));
+      eheap_table[i] = nullptr;
+      if (costs[i].valid) {
+        BLI_heap_insert_or_update(eheap, &eheap_table[i], costs[i].cost, e);
+      }
+    }
+  }
+  else {
+    BM_ITER_MESH_INDEX (e, &iter, bm, BM_EDGES_OF_MESH, i) {
+      BM_elem_index_set(e, i); /* set_inline */
+      eheap_table[i] = nullptr;
+      bm_decim_build_edge_cost_single(e, vquadrics, vweights, vweight_factor, eheap, eheap_table);
+    }
   }
   bm->elem_index_dirty &= ~BM_EDGE;
 }
@@ -1298,7 +1384,8 @@ void BM_mesh_decimate_collapse(BMesh *bm,
                                const int symmetry_axis,
                                const float symmetry_eps,
                                bool (*should_cancel)(void *),
-                               void *cancel_userdata)
+                               void *cancel_userdata,
+                               const bool use_parallel_setup)
 {
   if (should_cancel && should_cancel(cancel_userdata)) {
     return;
@@ -1340,9 +1427,10 @@ void BM_mesh_decimate_collapse(BMesh *bm,
   tot_edge_orig = bm->totedge;
 
   /* build initial edge collapse cost data */
-  bm_decim_build_quadrics(bm, vquadrics);
+  bm_decim_build_quadrics(bm, vquadrics, use_parallel_setup);
 
-  bm_decim_build_edge_cost(bm, vquadrics, vweights, vweight_factor, eheap, eheap_table);
+  bm_decim_build_edge_cost(
+      bm, vquadrics, vweights, vweight_factor, eheap, eheap_table, use_parallel_setup);
 
   face_tot_target = bm->totface * factor;
   bm->elem_index_dirty |= BM_ALL;
