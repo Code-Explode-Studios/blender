@@ -159,6 +159,8 @@ set(SRC
   tools/bmesh_separate.hh
   tools/bmesh_parallel_islands.cc
   tools/bmesh_parallel_islands.hh
+  tools/bmesh_parallel_subdivide.cc
+  tools/bmesh_parallel_subdivide.hh
   tools/bmesh_triangulate.cc
   tools/bmesh_triangulate.hh
   tools/bmesh_wireframe.cc

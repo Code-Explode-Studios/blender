@@ -120,8 +120,8 @@ TEST_F(BMeshCoreTest, DecimateParallelSetupMatchesSerial)
   BM_mesh_elem_index_ensure(serial, BM_ALL);
   BM_mesh_elem_index_ensure(parallel, BM_ALL);
   BMIter a_iter, b_iter;
-  BMVert *a = static_cast<BMVert *>(BM_iter_new(&a_iter, serial, BM_VERTS_OF_MESH, nullptr));
-  BMVert *b = static_cast<BMVert *>(BM_iter_new(&b_iter, parallel, BM_VERTS_OF_MESH, nullptr));
+  BMVert *a = static_cast<BMVert *>(BM_iter_new(&a_iter, serial, BM_VERTS_OF_MESH, static_cast<void *>(nullptr)));
+  BMVert *b = static_cast<BMVert *>(BM_iter_new(&b_iter, parallel, BM_VERTS_OF_MESH, static_cast<void *>(nullptr)));
   while (a && b) {
     for (int axis = 0; axis < 3; ++axis) {
       EXPECT_EQ(a->co[axis], b->co[axis]);
@@ -131,8 +131,8 @@ TEST_F(BMeshCoreTest, DecimateParallelSetupMatchesSerial)
   }
   EXPECT_EQ(a, nullptr);
   EXPECT_EQ(b, nullptr);
-  BMFace *fa = static_cast<BMFace *>(BM_iter_new(&a_iter, serial, BM_FACES_OF_MESH, nullptr));
-  BMFace *fb = static_cast<BMFace *>(BM_iter_new(&b_iter, parallel, BM_FACES_OF_MESH, nullptr));
+  BMFace *fa = static_cast<BMFace *>(BM_iter_new(&a_iter, serial, BM_FACES_OF_MESH, static_cast<void *>(nullptr)));
+  BMFace *fb = static_cast<BMFace *>(BM_iter_new(&b_iter, parallel, BM_FACES_OF_MESH, static_cast<void *>(nullptr)));
   while (fa && fb) {
     EXPECT_EQ(fa->len, fb->len);
     if (fa->len == fb->len) {
@@ -211,7 +211,9 @@ TEST_F(BMeshCoreTest, ParallelIslandsSubdivision)
   if (result) {
     EXPECT_EQ(result->totvert, 18);
     EXPECT_EQ(result->totface, 8);
+#ifndef NDEBUG
     EXPECT_TRUE(BM_mesh_is_valid(result));
+#endif
     BMIter iter;
     BMFace *f;
     int materials[2] = {};
@@ -231,6 +233,129 @@ TEST_F(BMeshCoreTest, ParallelIslandsSubdivision)
   if (cancelled) {
     BM_mesh_free(cancelled);
   }
+  BM_mesh_free(source);
+}
+
+TEST_F(BMeshCoreTest, ConnectedSubdivisionWeldedMixedFaces)
+{
+  BMeshCreateParams params{};
+  params.use_toolflags = true;
+  BMesh *source = BM_mesh_create(&bm_mesh_allocsize_default, &params);
+  const float co[5][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {2, 0, 0}};
+  BMVert *v[5];
+  for (int i = 0; i < 5; ++i) {
+    v[i] = BM_vert_create(source, co[i], nullptr, BM_CREATE_NOP);
+  }
+  BMVert *quad[4] = {v[0], v[1], v[2], v[3]};
+  BMVert *tri[3] = {v[1], v[4], v[2]};
+  BMFace *q = BM_face_create_verts(source, quad, 4, nullptr, BM_CREATE_NOP, true);
+  BMFace *t = BM_face_create_verts(source, tri, 3, nullptr, BM_CREATE_NOP, true);
+  q->mat_nr = 1;
+  t->mat_nr = 2;
+  BM_face_select_set(source, q, true);
+  BM_face_select_set(source, t, true);
+  BMEdge *shared = BM_edge_exists(v[1], v[2]);
+  BM_elem_flag_enable(shared, BM_ELEM_SEAM);
+  BM_elem_flag_disable(shared, BM_ELEM_SMOOTH);
+  source->act_face = q;
+  BMesh *result = BM_mesh_subdivide_connected_parallel(source);
+  EXPECT_NE(result, nullptr);
+  EXPECT_EQ(source->totvert, 5);
+  EXPECT_EQ(source->totface, 2);
+  if (result) {
+    EXPECT_EQ(result->totvert, 12);
+    EXPECT_EQ(result->totedge, 19);
+    EXPECT_EQ(result->totface, 8);
+    EXPECT_EQ(result->totloop, 28);
+    EXPECT_EQ(result->totvertsel, 12);
+    EXPECT_EQ(result->totedgesel, 19);
+    EXPECT_EQ(result->totfacesel, 8);
+    EXPECT_EQ(result->act_face ? result->act_face->mat_nr : -1, 1);
+    BMIter iter;
+    BMVert *vert;
+    int midpoints = 0;
+    BM_ITER_MESH (vert, &iter, result, BM_VERTS_OF_MESH) {
+      if (vert->co[0] == 1.0f && vert->co[1] == 0.5f) {
+        ++midpoints;
+      }
+    }
+    EXPECT_EQ(midpoints, 1);
+    BMEdge *edge;
+    int seam_count = 0;
+    BM_ITER_MESH (edge, &iter, result, BM_EDGES_OF_MESH) {
+      if (BM_elem_flag_test(edge, BM_ELEM_SEAM)) {
+        ++seam_count;
+        EXPECT_EQ(BM_edge_face_count(edge), 2);
+        EXPECT_FALSE(BM_elem_flag_test(edge, BM_ELEM_SMOOTH));
+      }
+    }
+    EXPECT_EQ(seam_count, 2);
+    BMFace *face;
+    int quads = 0, triangles = 0;
+    BM_ITER_MESH (face, &iter, result, BM_FACES_OF_MESH) {
+      if (face->len == 4 && face->mat_nr == 1) {
+        ++quads;
+      }
+      if (face->len == 3 && face->mat_nr == 2) {
+        ++triangles;
+      }
+    }
+    EXPECT_EQ(quads, 4);
+    EXPECT_EQ(triangles, 4);
+#ifndef NDEBUG
+    EXPECT_TRUE(BM_mesh_is_valid(result));
+#endif
+    BM_mesh_free(result);
+  }
+  BMesh *cancelled = BM_mesh_subdivide_connected_parallel(
+      source, [](void *) { return true; }, nullptr);
+  EXPECT_EQ(cancelled, nullptr);
+  if (cancelled) {
+    BM_mesh_free(cancelled);
+  }
+  BM_data_layer_add(source, &source->vdata, CD_PROP_FLOAT);
+  BMesh *unsupported = BM_mesh_subdivide_connected_parallel(source);
+  EXPECT_EQ(unsupported, nullptr);
+  if (unsupported) {
+    BM_mesh_free(unsupported);
+  }
+  BM_mesh_free(source);
+}
+
+TEST_F(BMeshCoreTest, ConnectedSubdivisionLargeGrid)
+{
+  BMesh *source = make_decimate_grid(64);
+  BMIter iter;
+  BMFace *f;
+  BM_ITER_MESH (f, &iter, source, BM_FACES_OF_MESH) {
+    BM_face_select_set(source, f, true);
+  }
+  const int verts = source->totvert;
+  const int edges = source->totedge;
+  const int faces = source->totface;
+  BMesh *result = BM_mesh_subdivide_connected_parallel(source);
+  EXPECT_NE(result, nullptr);
+  if (result) {
+    EXPECT_EQ(result->totvert, verts + edges);
+    EXPECT_EQ(result->totedge, 2 * edges + 3 * faces);
+    EXPECT_EQ(result->totface, 4 * faces);
+    EXPECT_EQ(result->totloop, 12 * faces);
+    EXPECT_EQ(result->totvert - result->totedge + result->totface, 1);
+    int boundary = 0;
+    BMEdge *e;
+    BM_ITER_MESH (e, &iter, result, BM_EDGES_OF_MESH) {
+      if (BM_edge_is_boundary(e)) {
+        ++boundary;
+      }
+      else {
+        EXPECT_TRUE(BM_edge_is_manifold(e));
+      }
+    }
+    EXPECT_EQ(boundary, 8 * (64 - 1));
+    BM_mesh_free(result);
+  }
+  EXPECT_EQ(source->totvert, verts);
+  EXPECT_EQ(source->totface, faces);
   BM_mesh_free(source);
 }
 

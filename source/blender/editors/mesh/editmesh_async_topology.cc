@@ -42,7 +42,7 @@
 namespace blender {
 namespace {
 
-enum class TopologyKind { Subdivide, Decimate, SubdivideIslands };
+enum class TopologyKind { Subdivide, Decimate, SubdivideIslands, SubdivideConnected };
 
 /* A conservative admission estimate, not a guarantee against allocator OOM. */
 constexpr uint64_t mib = 1024ull * 1024;
@@ -286,8 +286,12 @@ static void topology_worker(TopologyJob &job)
     BMesh *bm = job.result.bm;
     if (!cancellation_requested(&job)) {
       BM_mesh_normals_update(bm);
-      if (job.kind == TopologyKind::SubdivideIslands) {
-        BMesh *output = BM_mesh_subdivide_islands_parallel(bm, cancellation_requested, &job);
+      if (job.kind == TopologyKind::SubdivideIslands ||
+          job.kind == TopologyKind::SubdivideConnected)
+      {
+        BMesh *output = job.kind == TopologyKind::SubdivideIslands ?
+                            BM_mesh_subdivide_islands_parallel(bm, cancellation_requested, &job) :
+                            BM_mesh_subdivide_connected_parallel(bm, cancellation_requested, &job);
         if (output) {
           BM_mesh_free(bm);
           job.result.bm = bm = output;
@@ -374,13 +378,13 @@ static wmOperatorStatus topology_start(bContext *C, wmOperator *op, const Topolo
   if (bm->totface == 0 || bm->totedgesel == 0) {
     return OPERATOR_CANCELLED;
   }
-  if (kind == TopologyKind::SubdivideIslands &&
+  if ((kind == TopologyKind::SubdivideIslands || kind == TopologyKind::SubdivideConnected) &&
       (bm->vdata.totlayer || bm->edata.totlayer || bm->ldata.totlayer || bm->pdata.totlayer ||
        bm->selected.first() || bm->totvert != bm->totvertsel || bm->totedge != bm->totedgesel ||
        bm->totface != bm->totfacesel))
   {
     BKE_report(op->reports, RPT_WARNING,
-               "Parallel islands requires fully selected plain geometry without selection history");
+               "Parallel subdivision requires fully selected plain geometry without selection history");
     return OPERATOR_CANCELLED;
   }
   if (kind == TopologyKind::Decimate &&
@@ -401,6 +405,7 @@ static wmOperatorStatus topology_start(bContext *C, wmOperator *op, const Topolo
                           uint64_t(bm->totface) * bm->pdata.totsize +
                           uint64_t(bm->totloop) * bm->ldata.totsize;
   const uint64_t multiplier = kind == TopologyKind::SubdivideIslands ? 10 :
+                              kind == TopologyKind::SubdivideConnected ? 8 :
                               kind == TopologyKind::Subdivide ? 5 : 3;
   /* Includes copied mesh, snapshot, possible growth and scratch space.
    * This is deliberately approximate and does not include all Blender memory. */
@@ -461,6 +466,11 @@ static wmOperatorStatus subdivide_invoke(bContext *C, wmOperator *op, const wmEv
 static wmOperatorStatus subdivide_islands_invoke(bContext *C, wmOperator *op, const wmEvent * /*event*/)
 {
   return topology_start(C, op, TopologyKind::SubdivideIslands);
+}
+
+static wmOperatorStatus subdivide_connected_invoke(bContext *C, wmOperator *op, const wmEvent * /*event*/)
+{
+  return topology_start(C, op, TopologyKind::SubdivideConnected);
 }
 
 static wmOperatorStatus decimate_invoke(bContext *C, wmOperator *op, const wmEvent * /*event*/)
@@ -565,6 +575,15 @@ void MESH_OT_subdivide_islands_parallel(wmOperatorType *ot)
   ot->idname = "MESH_OT_subdivide_islands_parallel";
   ot->description = "Subdivide disconnected fully selected plain mesh islands on separate workers";
   ot->invoke = subdivide_islands_invoke;
+  topology_common_properties(ot);
+}
+
+void MESH_OT_subdivide_connected_parallel(wmOperatorType *ot)
+{
+  ot->name = "Subdivide Connected (Async Parallel Experimental)";
+  ot->idname = "MESH_OT_subdivide_connected_parallel";
+  ot->description = "Uniform linear subdivision with shared edge ownership on background workers";
+  ot->invoke = subdivide_connected_invoke;
   topology_common_properties(ot);
 }
 

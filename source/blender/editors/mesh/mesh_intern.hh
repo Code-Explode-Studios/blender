@@ -270,6 +270,7 @@ extern EnumPropertyItem *corner_type_items;
 void MESH_OT_subdivide(wmOperatorType *ot);
 void MESH_OT_subdivide_async(wmOperatorType *ot);
 void MESH_OT_subdivide_islands_parallel(wmOperatorType *ot);
+void MESH_OT_subdivide_connected_parallel(wmOperatorType *ot);
 void MESH_OT_subdivide_edgering(wmOperatorType *ot);
 void MESH_OT_unsubdivide(wmOperatorType *ot);
 void MESH_OT_normals_make_consistent(wmOperatorType *ot);
